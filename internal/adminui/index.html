@@ -2793,13 +2793,9 @@
       };
       return ask(false).catch(function (e) {
         if (e.reason !== "account-exists") throw e;
-        // A reset sets the password and nothing else.
-        var kept = libraries ? " Its libraries stay as they are on " + cap.name + "." : "";
-        if (!confirm(e.message + ".\n\nChange its password to the one you typed?" + kept)) {
-          var stop = new Error("Nothing was changed: their " + cap.name + " password stays as it is.");
-          stop.reason = "prov-cancelled";
-          throw stop;
-        }
+        // The account is already there: it gets the typed password, with
+        // no question (owner, 2026-12-02). A reset sets the password and
+        // nothing else; the toast below says it was changed.
         return ask(true);
       }).then(function (r) {
         said = r;
