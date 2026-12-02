@@ -321,6 +321,16 @@ func scrubSignInSecrets(path string) error {
 	// and a copy on a phone has no use for one (security review,
 	// 2026-11-10). Used invites are history and stay.
 	stmts = append(stmts, `DELETE FROM account_invites WHERE used_at IS NULL`)
+	// Nor the admin's notification address (internal/notify): sealed, but a
+	// bearer secret all the same, and typed again after such a restore.
+	var hasMeta int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).
+		Scan(&hasMeta); err != nil {
+		return err
+	}
+	if hasMeta > 0 {
+		stmts = append(stmts, `DELETE FROM meta WHERE key = 'notify.webhook'`)
+	}
 	stmts = append(stmts, `VACUUM`)
 	for _, q := range stmts {
 		if _, err := db.Exec(q); err != nil {

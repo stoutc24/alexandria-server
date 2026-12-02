@@ -345,6 +345,30 @@ func TestAManageAccountReadsPendingButCannotChangeTheAddress(t *testing.T) {
 	s.expectStatus(http.StatusOK, "PUT", notifyPath, map[string]string{"url": "https://ntfy.example/x"}, admin)
 }
 
+// A phone's backup leaves the notification address out, sealed or not, as
+// it does Server Admin's sign-ins.
+func TestPhoneBackupLeavesTheNotifyAddressOut(t *testing.T) {
+	s := newTestServer(t, withSecretsKey)
+	e := enrollDirect(t)
+	phone := bearer(s.signIn(e, true, nil).token)
+	s.expectStatus(http.StatusOK, "PUT", notifyPath,
+		map[string]string{"url": "https://ntfy.example" + hookSecret}, phone)
+	var sealed string
+	if err := database.DB.QueryRow(`SELECT value FROM meta WHERE key = 'notify.webhook'`).Scan(&sealed); err != nil || sealed == "" {
+		t.Fatalf("not stored: %v", err)
+	}
+	r := s.expectStatus(http.StatusOK, "POST", "/api/v1/admin/backup",
+		map[string]string{"code": freshCode(t, e.secret)}, phone)
+	if bytes.Contains(r.raw, []byte(sealed)) {
+		t.Fatal("the phone's backup still holds the sealed address")
+	}
+	var n int
+	if err := openBackup(t, r.raw).QueryRow(
+		`SELECT COUNT(*) FROM meta WHERE key = 'notify.webhook'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the phone's backup kept the address row: %d %v", n, err)
+	}
+}
+
 // captureServerLog sends the log to a buffer for the rest of the test.
 func captureServerLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
