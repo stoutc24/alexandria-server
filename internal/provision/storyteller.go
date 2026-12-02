@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -83,11 +84,31 @@ func (storytellerProvider) Ensure(ctx context.Context, hc *http.Client, admin Ad
 		"userUpdate":        false,
 		"userPasswordReset": false,
 	}
+	// An invite nobody accepted (an earlier try that stopped half way) is
+	// a hidden account holding the email: the user list leaves it out, and
+	// a second invite for the same address is a bare 500 (owner,
+	// 2026-12-02: "Storyteller said no"). So the waiting invite is used.
+	// GET /api/v2/invites (inviteList) → [{email, inviteKey}]; an admin
+	// sign-in that may not list them goes on to invite as before.
 	var made struct {
 		Key string `json:"key"`
 	}
-	if err := c.call(ctx, http.MethodPost, "/api/v2/invites", invite, &made); err != nil {
-		return Result{}, err
+	var waiting []struct {
+		Email     string `json:"email"`
+		InviteKey string `json:"inviteKey"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/api/v2/invites", nil, &waiting); err == nil {
+		for _, w := range waiting {
+			if w.InviteKey != "" && strings.EqualFold(w.Email, p.Email) {
+				made.Key = w.InviteKey
+				break
+			}
+		}
+	}
+	if made.Key == "" {
+		if err := c.call(ctx, http.MethodPost, "/api/v2/invites", invite, &made); err != nil {
+			return Result{}, storytellerStep(err, "making the invite")
+		}
 	}
 	if made.Key == "" {
 		return Result{}, &ServiceError{Status: http.StatusBadGateway, Message: "Storyteller's invite carried no key"}
@@ -95,10 +116,22 @@ func (storytellerProvider) Ensure(ctx context.Context, hc *http.Client, admin Ad
 	if err := c.call(ctx, http.MethodPost, "/api/v2/users", map[string]string{
 		"username": p.Username, "name": p.Name, "email": p.Email, "password": p.Password, "inviteKey": made.Key,
 	}, nil); err != nil {
-		return Result{}, err
+		return Result{}, storytellerStep(err, "accepting the invite")
 	}
 	return Result{Outcome: Created,
 		Note: "Storyteller may also have emailed the invite to " + p.Email + "; the account is ready without it."}, nil
+}
+
+// storytellerStep names the step a refusal without words came from:
+// Storyteller answers a failed insert with a bare 500, and "Storyteller
+// said no" alone told the admin nothing.
+func storytellerStep(err error, step string) error {
+	var se *ServiceError
+	if errors.As(err, &se) && se.Message == "" {
+		return &ServiceError{Status: se.Status,
+			Message: step + " failed (HTTP " + strconv.Itoa(se.Status) + ")"}
+	}
+	return err
 }
 
 // ---- Change access ----------------------------------------------------------

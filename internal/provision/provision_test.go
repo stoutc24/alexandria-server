@@ -957,6 +957,51 @@ func TestStorytellerCannotResetSomeoneElse(t *testing.T) {
 	}
 }
 
+// The owner's server (2026-12-02): an earlier try left an invite nobody
+// accepted. Storyteller hides that account from the user list and answers
+// a second invite for the same address with a bare 500. The waiting
+// invite is accepted instead, and no second one is made.
+func TestStorytellerUsesAnInviteThatIsAlreadyWaiting(t *testing.T) {
+	f, srv := newFake(t)
+	f.json("POST /api/v2/token", 200, map[string]any{"access_token": "sty-1"})
+	f.json("GET /api/v2/users", 200, []map[string]any{})
+	f.json("GET /api/v2/invites", 200, []map[string]any{
+		{"email": "someone@else.io", "inviteKey": "other"},
+		{"email": "Emily@Example.com", "inviteKey": "waiting-1"},
+	})
+	f.on("POST /api/v2/invites", func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.WriteHeader(500) })
+	f.on("POST /api/v2/users", func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.WriteHeader(204) })
+	if res, err := run(t, "storyteller", srv, emily, false); err != nil || res.Outcome != Created {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if n := len(f.called("POST /api/v2/invites")); n != 0 {
+		t.Fatalf("made %d more invites", n)
+	}
+	acc := bodyOf(t, f.called("POST /api/v2/users")[0])
+	if acc["inviteKey"] != "waiting-1" || acc["password"] != emily.Password {
+		t.Fatalf("accept: %v", acc)
+	}
+}
+
+// A refusal without words names its step and status.
+func TestStorytellerNamesTheStepThatFailed(t *testing.T) {
+	f, srv := newFake(t)
+	f.json("POST /api/v2/token", 200, map[string]any{"access_token": "sty-1"})
+	f.json("GET /api/v2/users", 200, []map[string]any{})
+	f.on("POST /api/v2/invites", func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.WriteHeader(500) })
+	_, err := run(t, "storyteller", srv, emily, false)
+	var se *ServiceError
+	if !errors.As(err, &se) || se.Status != 500 || se.Message != "making the invite failed (HTTP 500)" {
+		t.Fatalf("got %v", err)
+	}
+	f.json("POST /api/v2/invites", 200, map[string]any{"key": "k1"})
+	f.on("POST /api/v2/users", func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.WriteHeader(500) })
+	_, err = run(t, "storyteller", srv, emily, false)
+	if !errors.As(err, &se) || se.Message != "accepting the invite failed (HTTP 500)" {
+		t.Fatalf("got %v", err)
+	}
+}
+
 // ---- Calibre-Web ----------------------------------------------------------
 
 const cwNewUserForm = `<form method="post">
