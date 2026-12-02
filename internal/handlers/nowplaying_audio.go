@@ -44,7 +44,7 @@ func partyAudioJSON(c *fiber.Ctx, out any) error {
 // leaderTokenId>, "volume": 0-100}. Any device in the party may. The
 // same value answers 200 without waking anyone.
 func (h *NowPlayingHandler) SetVolume(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -66,6 +66,12 @@ func (h *NowPlayingHandler) SetVolume(c *fiber.Ctx) error {
 	if !ok {
 		return audioRefusal(c, fiber.StatusBadRequest, "bad-volume",
 			"volume must be a whole number from 0 to 100")
+	}
+
+	if partyGuest(c) != nil && (body.DeviceKey == nil || *body.DeviceKey != deviceID) {
+		// A guest sets their own device's level, never the party's or
+		// another device's.
+		return guestRefused(c)
 	}
 
 	var st nowplaying.State
@@ -114,7 +120,10 @@ func copyBody(c *fiber.Ctx) []byte {
 // lets only the seat holder start an announcement — and only while it
 // holds the seat.
 func (h *NowPlayingHandler) SetAnnouncePolicy(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	if partyGuest(c) != nil {
+		return guestRefused(c) // the host's alone (PartyScope refuses it first)
+	}
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -154,7 +163,10 @@ func wavType(contentType string) bool {
 // store is asked, in the contract's order; the server then picks the
 // chime and voice instants and every parked poll wakes to them.
 func (h *NowPlayingHandler) PostClip(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	if partyGuest(c) != nil {
+		return guestRefused(c) // guests hear announcements, never make one
+	}
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -211,7 +223,7 @@ func startRefused(c *fiber.Ctx, outcome nowplaying.Outcome, st nowplaying.State)
 // — and an unknown, expired or live id — gets 404 not-found, which never
 // says whether the clip exists.
 func (h *NowPlayingHandler) GetClip(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -232,7 +244,10 @@ func (h *NowPlayingHandler) GetClip(c *fiber.Ctx) error {
 // StopAnnouncement stops the party's announcement now. The device leading
 // the party or the one that sent it may; a repeat stop changes nothing.
 func (h *NowPlayingHandler) StopAnnouncement(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	if partyGuest(c) != nil {
+		return guestRefused(c)
+	}
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -257,7 +272,10 @@ func (h *NowPlayingHandler) StopAnnouncement(c *fiber.Ctx) error {
 // relays as many as it can. The body is ignored. The answer's instants
 // say when to capture from (captureFromMs) and when the room hears it.
 func (h *NowPlayingHandler) StartLive(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	if partyGuest(c) != nil {
+		return guestRefused(c)
+	}
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -285,7 +303,10 @@ func badChunk(c *fiber.Ctx, message string) error {
 // live-ended with endSample. Never party news: the party's revision does
 // not move.
 func (h *NowPlayingHandler) PostLiveAudio(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	if partyGuest(c) != nil {
+		return guestRefused(c)
+	}
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -326,7 +347,7 @@ func (h *NowPlayingHandler) PostLiveAudio(c *fiber.Ctx) error {
 // holds the request up to nowplaying.LiveHold for a chunk. Only a device
 // in the party; anyone else gets 404 not-found.
 func (h *NowPlayingHandler) GetLiveAudio(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -354,7 +375,10 @@ func (h *NowPlayingHandler) GetLiveAudio(c *fiber.Ctx) error {
 // design — a body that does not parse ends it at what has arrived. A
 // repeat answers 200 without a bump.
 func (h *NowPlayingHandler) EndLive(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	if partyGuest(c) != nil {
+		return guestRefused(c)
+	}
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}

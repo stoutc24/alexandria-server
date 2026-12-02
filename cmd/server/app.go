@@ -78,7 +78,7 @@ func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 	}))
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: "*",
-		AllowHeaders: "Origin, Content-Type, Accept, Authorization",
+		AllowHeaders: "Origin, Content-Type, Accept, Authorization, " + handlers.PartyHeader,
 		AllowMethods: "GET, POST, PUT, DELETE, PATCH, OPTIONS",
 	}))
 
@@ -95,6 +95,8 @@ func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 
 	catalogHandler := handlers.NewCatalogHandler(catalogRepo)
 	nowPlayingHandler := handlers.NewNowPlayingHandler(nowplaying.NewStore())
+	// Party guests: who may be invited by name, and who is a Kids profile.
+	nowPlayingHandler.UsePeople(profileRepo)
 	adminHandler := handlers.NewAdminHandler(profileRepo, cfg.DBPath)
 	statsHandler := handlers.NewStatsHandler(statsRepo)
 	adminAuthHandler := handlers.NewAdminAuthHandler(adminAuthRepo, cfg.PublicURL)
@@ -461,7 +463,13 @@ func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 	// playing RIGHT NOW, so a TV can join mid-stream. Behind
 	// requireProfile — the admin token is rejected, same boundary as
 	// stats. In memory only; nothing here ever touches the database.
-	np := v1.Group("/nowplaying", requireProfile)
+	//
+	// PartyScope: a guest's device (another profile, invited into this
+	// party) names the party with X-Alexandria-Party; it is checked on
+	// EVERY request here, and a guest reaches only the routes a guest may
+	// use (handlers/nowplaying_guests.go). Without the header: the
+	// caller's own profile's party, exactly as before.
+	np := v1.Group("/nowplaying", requireProfile, nowPlayingHandler.PartyScope)
 	np.Put("/", nowPlayingHandler.Report)
 	np.Get("/", nowPlayingHandler.Get)
 	np.Get("/queue", nowPlayingHandler.GetQueue)
@@ -486,6 +494,45 @@ func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 	np.Post("/live/:id/audio", nowPlayingHandler.PostLiveAudio)
 	np.Get("/live/:id/audio", nowPlayingHandler.GetLiveAudio)
 	np.Post("/live/:id/end", nowPlayingHandler.EndLive)
+	// Party Play invites, phase 1: the host invites people of this server
+	// into its live party (by name, or a join link a signed-in person
+	// opens), sees and removes its guests and sets whether they may pause,
+	// skip and seek; an invited person lists, accepts or declines. Making
+	// invites and joining are rate limited per client, each on its own
+	// limiter; a join token travels in a body, never a path.
+	inviteLimiter := limiter.New(limiter.Config{
+		Max:          20,
+		Expiration:   time.Minute,
+		KeyGenerator: clientKey,
+		LimitReached: func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+				"error": "too many invites; wait a minute",
+				"code":  "rate-limited",
+			})
+		},
+	})
+	joinLimiter := limiter.New(limiter.Config{
+		Max:          10,
+		Expiration:   time.Minute,
+		KeyGenerator: clientKey,
+		LimitReached: func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+				"error": "too many tries; wait a minute",
+				"code":  "rate-limited",
+			})
+		},
+	})
+	np.Get("/guests/people", nowPlayingHandler.InvitablePeople)
+	np.Get("/guests", nowPlayingHandler.GuestsView)
+	np.Post("/guests/control", nowPlayingHandler.SetGuestControl)
+	np.Delete("/guests/:profileId", nowPlayingHandler.RemoveGuest)
+	np.Post("/invites", inviteLimiter, nowPlayingHandler.CreateInvites)
+	np.Get("/invites/mine", nowPlayingHandler.MyInvites)
+	np.Delete("/invites/:id", nowPlayingHandler.WithdrawInvite)
+	np.Post("/invites/:id/join", joinLimiter, nowPlayingHandler.AcceptInvite)
+	np.Post("/invites/:id/decline", nowPlayingHandler.DeclineInvite)
+	np.Post("/join", joinLimiter, nowPlayingHandler.JoinByLink)
+	np.Post("/leave", nowPlayingHandler.LeaveParty)
 	// The party's clock, for the devices' offset measurement.
 	v1.Get("/time", requireProfile, handlers.Time)
 

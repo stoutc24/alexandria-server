@@ -24,6 +24,9 @@ import (
 // token id, so nothing a body says can impersonate another device.
 type NowPlayingHandler struct {
 	store *nowplaying.Store
+	// people answers the invite routes' questions about profiles
+	// (nowplaying_guests.go); nil = invites unavailable.
+	people PartyPeople
 }
 
 // longPollHold is how long GET /nowplaying?waitFor= may stay open. It
@@ -49,7 +52,8 @@ func stamped(c *fiber.Ctx, st nowplaying.State) nowplaying.State {
 	st.YourDeviceKey, _ = middleware.Device(c)
 	// The requester's own device level, per response like its key.
 	st.YourDeviceVolume = st.VolumeFor(st.YourDeviceKey)
-	return st
+	// A guest's own standing, and nothing of the host's (guestStamped).
+	return guestStamped(c, st)
 }
 
 // refused is a 409 with a machine-readable code and the state to catch
@@ -71,9 +75,14 @@ func refused(c *fiber.Ctx, code, message string, st nowplaying.State) error {
 // the resulting state — the reporter learns its revision, who follows
 // and whether it still holds the seat without a second request.
 func (h *NowPlayingHandler) Report(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
+	}
+	if partyGuest(c) != nil {
+		// A guest's device never leads, so never reports (PartyScope
+		// refuses it first; this is the second lock).
+		return guestRefused(c)
 	}
 	deviceID, deviceLabel := middleware.Device(c)
 
@@ -160,7 +169,7 @@ func (h *NowPlayingHandler) Report(c *fiber.Ctx) error {
 // join. 204 when nothing is playing — absence is a normal answer, not
 // an error, and a poller should treat it as "show nothing".
 func (h *NowPlayingHandler) Get(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -191,7 +200,7 @@ func (h *NowPlayingHandler) Get(c *fiber.Ctx) error {
 // past the current track instead of going silent when the song ends.
 // 204 when no queue is published — a single-track join still works.
 func (h *NowPlayingHandler) GetQueue(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
@@ -211,11 +220,12 @@ func (h *NowPlayingHandler) GetQueue(c *fiber.Ctx) error {
 // not enough to count as part of the party. role "controller" is a
 // viewer on the Remote screen: same standing, counted separately.
 func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
-	deviceID, deviceLabel := middleware.Device(c)
+	deviceID, deviceLabel := partyDevice(c)
+	guest := partyGuest(c)
 	var body struct {
 		DeviceKey string `json:"deviceKey"`
 		Role      string `json:"role"`
@@ -240,7 +250,9 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 	// Older TVs mint their own key; anything newer is keyed on its
 	// token, which is what the leader seat uses too.
 	key := body.DeviceKey
-	if key == "" {
+	if key == "" || guest != nil {
+		// A guest's device is keyed on its token, whatever it sent: a key
+		// of its choosing could stand over a host device's entry.
 		key = deviceID
 	}
 	if key == "" {
@@ -269,6 +281,9 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 	}
 	// Whose entry this is, for hand-overs (an Apple TV's key is a UUID).
 	h.store.NoteToken(profileID, key, deviceID)
+	if guest != nil {
+		h.store.MarkGuestPresence(profileID, key, guest.Name, guest.Key)
+	}
 	if body.RefreshAnchor {
 		if r := h.store.RequestAnchorRefresh(profileID); r > rev {
 			rev = r
@@ -284,11 +299,12 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 // it; the leader converges through its own long-poll like every
 // follower.
 func (h *NowPlayingHandler) Intent(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
-	_, deviceLabel := middleware.Device(c)
+	_, deviceLabel := partyDevice(c)
+	guest := partyGuest(c)
 	var body struct {
 		Type            string `json:"type"`
 		Playing         *bool  `json:"playing"`
@@ -314,6 +330,18 @@ func (h *NowPlayingHandler) Intent(c *fiber.Ctx) error {
 	if body.Type == nowplaying.IntentAddToQueue || body.Type == nowplaying.IntentRemoveFromQueue {
 		return h.editQueue(c, profileID, deviceLabel, body.Type, body.Items, body.Next,
 			body.Index, body.ItemID, body.IfQueueRevision)
+	}
+	if guest != nil {
+		switch body.Type {
+		case nowplaying.IntentSetPlaying, nowplaying.IntentSetPositionMs, nowplaying.IntentSetIndex:
+			// Pause, seek and skip: only with the host's switch on.
+			if !guest.Control {
+				return guestRefused(c)
+			}
+		default:
+			// Shuffle, repeat and anything else: the host's alone.
+			return guestRefused(c)
+		}
 	}
 	in := nowplaying.IntentRequest{Type: body.Type, BasedOnRevision: body.BasedOnRevision}
 	switch body.Type {
@@ -420,7 +448,17 @@ func (h *NowPlayingHandler) editQueue(c *fiber.Ctx, profileID, deviceLabel, kind
 				return bad("each item needs a source, an itemId and fields within their limits")
 			}
 		}
-		in.Items = items
+		// Who added an entry is the server's word, never the sender's: a
+		// guest's adds carry their name and key, nobody else's carry any.
+		attributed := make([]nowplaying.QueueItem, len(items))
+		for i, it := range items {
+			it.AddedBy, it.AddedByKey = "", ""
+			if g := partyGuest(c); g != nil {
+				it.AddedBy, it.AddedByKey = g.Name, g.Key
+			}
+			attributed[i] = it
+		}
+		in.Items = attributed
 		in.Next = next
 	case nowplaying.IntentRemoveFromQueue:
 		if index == nil || *index < 0 || ifQueueRevision == nil ||
@@ -430,6 +468,10 @@ func (h *NowPlayingHandler) editQueue(c *fiber.Ctx, profileID, deviceLabel, kind
 		in.Index = *index
 		in.ItemID = itemID
 		in.IfQueueRevision = *ifQueueRevision
+		if g := partyGuest(c); g != nil {
+			// A guest removes only what they added.
+			in.OnlyAddedByKey = g.Key
+		}
 	}
 
 	st, outcome := h.store.EditQueue(profileID, deviceLabel, in)
@@ -453,6 +495,8 @@ func (h *NowPlayingHandler) editQueue(c *fiber.Ctx, profileID, deviceLabel, kind
 		return refused(c, "no-queue", "this session has no queue to change", st)
 	case nowplaying.OutcomeIsCurrent:
 		return refused(c, "is-current", "that song is playing; skip it instead", st)
+	case nowplaying.OutcomeNotAllowed:
+		return guestRefused(c)
 	case nowplaying.OutcomeStale:
 		return refused(c, "stale", "the queue changed since this device looked", st)
 	case nowplaying.OutcomeBusy:
@@ -487,11 +531,17 @@ func validQueueSource(s string) bool {
 // which of those actually happened — a phone that asked to stop
 // everywhere must not report success when it had merely left.
 func (h *NowPlayingHandler) Clear(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
 	}
 	deviceID, deviceLabel := middleware.Device(c)
+	if partyGuest(c) != nil {
+		// A guest's device leaving: only its own entry goes. A guest never
+		// ends, vacates or deletes the host's party, whatever the reason.
+		h.store.StopFollowing(profileID, deviceID)
+		return c.JSON(fiber.Map{"ok": true, "outcome": nowplaying.EndLeft.String()})
+	}
 	outcome := h.store.EndBy(profileID, deviceID, deviceLabel, c.Query("reason"))
 	return c.JSON(fiber.Map{"ok": true, "outcome": outcome.String()})
 }
@@ -504,9 +554,12 @@ func (h *NowPlayingHandler) Clear(c *fiber.Ctx) error {
 // and its client joins as a follower (handedOverFrom names it, and
 // handedOverByLabel who asked).
 func (h *NowPlayingHandler) HandOver(c *fiber.Ctx) error {
-	profileID := middleware.ProfileID(c)
+	profileID := partyProfileID(c)
 	if profileID == "" {
 		return unauthorizedProfile(c)
+	}
+	if partyGuest(c) != nil {
+		return guestRefused(c)
 	}
 	deviceID, deviceLabel := middleware.Device(c)
 	var body struct {
@@ -528,6 +581,8 @@ func (h *NowPlayingHandler) HandOver(c *fiber.Ctx) error {
 		return refused(c, "not-in-party", "only a device in the party can choose its leader", st)
 	case nowplaying.OutcomeNoSuchFollower:
 		return refused(c, "no-such-follower", "that device is not following right now", st)
+	case nowplaying.OutcomeNotAllowed:
+		return refused(c, "guest-cannot-lead", "a guest's device can't lead the party", st)
 	}
 	return c.JSON(fiber.Map{"ok": true, "state": stamped(c, st)})
 }

@@ -173,6 +173,19 @@ var capabilities = []string{
 	// /accounts/services/refused and /accounts/services/signed-in
 	// {serviceId}.
 	"accounts.service-refused",
+	// Party Play invites, phase 1 (2026-12-02): people of other profiles
+	// join a live party as guests. Host: GET /nowplaying/guests/people,
+	// POST /nowplaying/invites {profileIds, link} (→ partyId, invites,
+	// joinToken once), GET /nowplaying/guests, DELETE /nowplaying/invites/:id,
+	// DELETE /nowplaying/guests/:profileId, POST /nowplaying/guests/control
+	// {allowed}. Invited person: GET /nowplaying/invites/mine, POST
+	// /nowplaying/invites/:id/join | /decline, POST /nowplaying/join {token}.
+	// A guest's device then sends X-Alexandria-Party: <partyId> on every
+	// party-line request (POST /nowplaying/leave to leave); states carry
+	// yourRole "guest", yourGuestKey, guestsCanControl, followers[].guest
+	// and queue entries' addedBy/addedByKey. Without the header nothing
+	// changes, so older apps are unaffected.
+	"nowplaying.guests",
 }
 
 // accountsServicesOn is whether Alexandria Accounts can keep service

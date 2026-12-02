@@ -52,6 +52,9 @@ type Presence struct {
 	// (party_audio.go); never stored from a report.
 	Volume   *int     `json:"volume,omitempty"`
 	Features []string `json:"features,omitempty"`
+	// Guest is the guest's profile name when this device belongs to a
+	// guest of the party (guests.go); absent for the host's own devices.
+	Guest string `json:"guest,omitempty"`
 }
 
 // Intent is the last remote state change applied — kept so a device can
@@ -334,6 +337,17 @@ type State struct {
 	// AnnounceListedAfterEndMs past its end (read-time; never stored from
 	// a report). See announce.go.
 	Announcement *AnnouncementView `json:"announcement,omitempty"`
+	// Party guests (guests.go). GuestsCanControl is the host's switch,
+	// present once the party has had an invite (read-time; never stored
+	// from a report). YourRole, YourGuestKey and PartyHostName are stamped
+	// by the handler for a GUEST caller only, per response like
+	// YourDeviceKey: "guest", the guest's own key in this party (the
+	// addedByKey of the queue entries they added), and the host's profile
+	// name. Never stored: readLocked clears them.
+	GuestsCanControl *bool  `json:"guestsCanControl,omitempty"`
+	YourRole         string `json:"yourRole,omitempty"`
+	YourGuestKey     string `json:"yourGuestKey,omitempty"`
+	PartyHostName    string `json:"partyHostName,omitempty"`
 	// deviceVolumes is a fresh per-read copy of every device position by
 	// token, for VolumeFor. Unexported, so encoding/json and BodyParser
 	// never see it either way.
@@ -350,6 +364,13 @@ type QueueItem struct {
 	Title       string `json:"title"`
 	Author      string `json:"author,omitempty"`
 	DurationSec int    `json:"durationSec,omitempty"`
+	// AddedBy / AddedByKey: a GUEST added this entry — their profile name,
+	// and their opaque key in this party (guests.go). Set by the server on
+	// a guest's add and never taken from anyone's add; a leader that knows
+	// them carries them on in the queue it publishes. A guest may remove
+	// only entries carrying their own key.
+	AddedBy    string `json:"addedBy,omitempty"`
+	AddedByKey string `json:"addedByKey,omitempty"`
 }
 
 // staleAfter is how long a report stays credible without a heartbeat.
@@ -564,6 +585,9 @@ type QueueEditRequest struct {
 	Index           int
 	ItemID          string
 	IfQueueRevision int64
+	// OnlyAddedByKey, on a GUEST's removal: the entry must carry this key
+	// (the guest added it), or the removal is refused (OutcomeNotAllowed).
+	OnlyAddedByKey string
 }
 
 // Queue-edit bounds. An add is at most an album or a page of a playlist;
@@ -591,6 +615,10 @@ type presenceEntry struct {
 	// minted, and a seat handed to that key must still name its token —
 	// the identity its reports carry — or it never sees the seat is its.
 	tokenID string
+	// guest / guestKey: the entry is a guest's device (guests.go) — their
+	// profile name and their key in this party.
+	guest    string
+	guestKey string
 }
 
 // MaxFollowersPerProfile caps how many devices one profile's party
@@ -712,6 +740,12 @@ type Store struct {
 	// profile, against MaxLiveSessions.
 	liveSessions int
 
+	// guests[profile] are the invites and guests of that profile's party,
+	// and partyHosts maps a party id to its host profile (guests.go).
+	// Memory only; gone with the party.
+	guests     map[string]*partyGuests
+	partyHosts map[string]string
+
 	// bootMs seeds every revision counter, so revisions are monotonic
 	// across restarts. A follower holding revision 57 across a restart
 	// used to be told "nothing new" forever (counter reset to 0).
@@ -736,6 +770,8 @@ func NewStore() *Store {
 		waiting:       make(map[string]int),
 		audio:         make(map[string]*partyAudio),
 		announced:     make(map[string][]int64),
+		guests:        make(map[string]*partyGuests),
+		partyHosts:    make(map[string]string),
 		bootMs:        time.Now().UnixMilli(),
 	}
 }
@@ -1196,6 +1232,10 @@ func (s *Store) EditQueue(profileID, byLabel string, in QueueEditRequest) (State
 		if in.Index == st.QueueIndex {
 			return s.readLocked(profileID, st, nowMs), OutcomeIsCurrent
 		}
+		if in.OnlyAddedByKey != "" && items[in.Index].AddedByKey != in.OnlyAddedByKey {
+			// A guest removes only what they added themselves.
+			return s.readLocked(profileID, st, nowMs), OutcomeNotAllowed
+		}
 		for _, e := range pending {
 			if e.Type == IntentRemoveFromQueue && e.Index == in.Index && e.ItemID == in.ItemID {
 				// Two rooms removing the same song: one removal.
@@ -1511,6 +1551,10 @@ func (s *Store) HandOver(profileID, fromDeviceID, fromLabel, toDeviceKey string)
 	if !present || now.Sub(e.last) > followerTTL || e.role != RoleFollower {
 		return s.readLocked(profileID, st, nowMs), OutcomeNoSuchFollower
 	}
+	if e.guestKey != "" || s.isGuestTokenLocked(profileID, e.tokenID) || s.isGuestTokenLocked(profileID, toDeviceKey) {
+		// A guest's device never leads the host's party.
+		return s.readLocked(profileID, st, nowMs), OutcomeNotAllowed
+	}
 	// The seat names the target's TOKEN — what its reports carry and what
 	// `yourDeviceKey` tells it — not the UUID an Apple TV follows under;
 	// handed to that UUID, a TV never saw the seat was its own.
@@ -1756,6 +1800,7 @@ func (s *Store) presenceLocked(profileID string) (followers []Presence, viewers,
 		}
 		p.Volume = a.deviceVolume(tok)
 		p.Features = a.featuresOf(tok)
+		p.Guest = e.guest
 		followers = append(followers, p)
 	}
 	return followers, viewers, controllers
@@ -1782,6 +1827,13 @@ func (s *Store) readLocked(profileID string, st State, nowMs int64) State {
 				st.QueueEdits = append(st.QueueEdits, e)
 			}
 		}
+	}
+	// The guest fields are per caller (the handler stamps them) or read
+	// here; nothing stored stands.
+	st.GuestsCanControl, st.YourRole, st.YourGuestKey, st.PartyHostName = nil, "", "", ""
+	if g := s.guests[profileID]; g != nil && !st.Ended {
+		v := g.control
+		st.GuestsCanControl = &v
 	}
 	// Party audio is never present on an ended tombstone.
 	clearReadTimeAudio(&st)

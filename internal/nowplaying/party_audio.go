@@ -100,9 +100,14 @@ func (s *Store) audioLocked(profileID string) *partyAudio {
 // dropPartyAudioLocked forgets everything party audio holds for the
 // profile, an announcement's bytes zeroed first. Caller holds the write
 // lock.
+//
+// Every path that ends a party comes through here (a stop-all, a DELETE
+// that deletes it, Get's expiry, a report finding it ended or stale), so
+// the party's guests and invites go here too (guests.go).
 func (s *Store) dropPartyAudioLocked(profileID string) {
 	s.deleteAnnouncementLocked(profileID)
 	delete(s.audio, profileID)
+	s.dropGuestsLocked(profileID)
 }
 
 // VolumeFor is tokenID's own device position on this state (nil = 100),

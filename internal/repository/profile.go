@@ -358,6 +358,47 @@ func (r *ProfileRepository) ListIDs() ([]string, error) {
 	return out, rows.Err()
 }
 
+// InvitablePerson is someone a party's host may invite by name: an id and
+// a name, nothing more about them.
+type InvitablePerson struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// InvitablePeople lists the people who may be invited into a party by
+// name (Party Play invites): those with an Alexandria Account (a sign-in
+// of their own), never a Kids profile, never exclude (the host).
+func (r *ProfileRepository) InvitablePeople(exclude string) ([]InvitablePerson, error) {
+	rows, err := database.DB.Query(`
+		SELECT p.id, p.name FROM profiles p
+		JOIN account_logins l ON l.profile_id = p.id
+		WHERE p.kids = 0 AND p.id <> ?
+		ORDER BY p.name`, exclude)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []InvitablePerson{}
+	for rows.Next() {
+		var p InvitablePerson
+		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// IsKids reports whether a person's devices show the Kids screens. An
+// unknown person is an error.
+func (r *ProfileRepository) IsKids(id string) (bool, error) {
+	p, err := r.GetByID(id)
+	if err != nil {
+		return false, err
+	}
+	return p.Kids, nil
+}
+
 // SetKids turns the Kids screens on or off for a person. Their devices read
 // it on GET /devices/me and switch within a minute.
 func (r *ProfileRepository) SetKids(id string, kids bool) error {
