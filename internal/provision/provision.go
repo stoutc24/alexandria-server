@@ -9,10 +9,12 @@
 // reset pass to what was provided." — "Ideally it should be for all
 // supported services."
 //
-// These are the only outbound connections the server makes: to the
-// household's own servers, at the addresses the admin saved, and only when
-// an admin asks for an account to be created or reset (or, for that, for
-// the service's libraries to pick from).
+// These are outbound connections: to the household's own servers, at the
+// addresses the admin saved, and only when an admin asks for an account to
+// be created or reset (or, for that, for the service's libraries to pick
+// from). The only other outbound connection the server makes is the
+// admin's notification address (internal/notify, 2026-12-02): one fixed
+// line posted there when something waits for an admin, and nothing else.
 //
 // Every service's calls were read from its own source (2026-10-14):
 // Audiobookshelf, Grimmory, Jellyfin, Navidrome, Komga, Kavita, Stump,

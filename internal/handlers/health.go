@@ -159,6 +159,20 @@ var capabilities = []string{
 	// connections {connections} gives every pick of that server a new
 	// list, proven addresses only, answering {updated, skipped}.
 	"admin.plex-connections",
+	// Pending actions (2026-12-02): GET /admin/pending-actions answers
+	// {items: [{id, kind, createdAt, …}], count, revision} (?since=<revision>
+	// → {unchanged: true}); GET /admin/pending-actions/count answers {count,
+	// revision, kinds}. Kinds: "device-waiting" (code, deviceLabel,
+	// expiresAt) and "service-login-refused" (profileId, profileName,
+	// serviceId, serviceType). A client ignores a kind it does not know.
+	"admin.pending-actions",
+	// The admin's notification address: GET/PUT/DELETE /admin/notify
+	// ({url} in, never out) and POST /admin/notify/test.
+	"admin.notify",
+	// A person's device reports a refused account login: POST
+	// /accounts/services/refused and /accounts/services/signed-in
+	// {serviceId}.
+	"accounts.service-refused",
 }
 
 // accountsServicesOn is whether Alexandria Accounts can keep service

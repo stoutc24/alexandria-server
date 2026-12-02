@@ -129,7 +129,8 @@ ada_secret=$(curl -fsS -X POST -H "Authorization: Bearer $ada_tok" \
   "$base/api/v1/accounts/totp/setup" | jq -er .secret)
 curl -fsS -H "Authorization: Bearer $ada_tok" -H "Content-Type: application/json" -o /dev/null \
   "$base/api/v1/accounts/totp/enable" \
-  -d "$(jq -n --arg c "$("$work/flow" totp -secret "$ada_secret")" '{code: $c}')"
+  -d "$(jq -n --arg c "$("$work/flow" totp -secret "$ada_secret")" \
+        '{code: $c, password: "ada-password-1"}')"
 tv=$(curl -fsS -H "Content-Type: application/json" "$base/api/v1/link/request" \
   -d '{"deviceLabel": "Playroom TV"}')
 tv_code=$(jq -er .code <<<"$tv")

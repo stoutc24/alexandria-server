@@ -346,6 +346,26 @@ func RunMigrations() error {
 				);
 			`,
 		},
+		{
+			// Things waiting for an admin that are not a waiting device
+			// (those are link_requests themselves): today, a saved service
+			// login a person's app reports was refused by the service
+			// (repository.PendingRepository). One row per kind and subject,
+			// so a report sent again changes nothing. A person removed
+			// takes their rows with them.
+			name: "admin pending actions",
+			sql: `
+				CREATE TABLE IF NOT EXISTS admin_pending_actions (
+					id TEXT PRIMARY KEY,
+					kind TEXT NOT NULL,
+					subject TEXT NOT NULL,
+					profile_id TEXT NOT NULL,
+					created_at INTEGER NOT NULL,
+					UNIQUE(kind, subject),
+					FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+				);
+			`,
+		},
 	}
 
 	for _, m := range migrations {

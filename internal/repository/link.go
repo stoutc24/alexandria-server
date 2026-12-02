@@ -145,6 +145,19 @@ func (r *LinkRepository) ListPending() ([]LinkRequest, error) {
 	return out, rows.Err()
 }
 
+// IDForCode is the id of the request a code belongs to: what the pending
+// actions list names it by ("link-" + id), so the webhook tells of each
+// request once.
+func (r *LinkRepository) IDForCode(code string) (string, error) {
+	var id string
+	err := database.DB.QueryRow(`SELECT id FROM link_requests WHERE code = ?`,
+		strings.ToUpper(strings.TrimSpace(code))).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", ErrLinkNotFound
+	}
+	return id, err
+}
+
 // CheckPending reports whether a code could be approved right now,
 // without changing anything.
 //

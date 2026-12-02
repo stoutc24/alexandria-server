@@ -221,6 +221,8 @@ func AdminScope(c *fiber.Ctx) string {
 //     out.
 //   - …/admin-access: who has access is the admin login's call alone,
 //     so no account can raise its own or anyone's.
+//   - a change to /notify (the admin's notification address, its test
+//     send): "full" alone. Reading it (whether one is set) is as below.
 //   - everything else (people, devices, invites, services, backups, the
 //     signed-in phones list): "manage" and "full".
 //
@@ -245,6 +247,10 @@ func AdminScopeGate() fiber.Handler {
 			allowed = false
 		case strings.HasSuffix(path, "/admin-access"):
 			allowed = false
+		case (path == "/notify" || strings.HasPrefix(path, "/notify/")) && !reading:
+			// The admin's notification address, and its test send: where
+			// the household's admin notices go is "full" access alone.
+			allowed = scope == repository.AdminAccessFull
 		default:
 			allowed = scope == repository.AdminAccessManage || scope == repository.AdminAccessFull
 		}

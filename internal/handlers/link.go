@@ -28,6 +28,15 @@ type LinkHandler struct {
 	// stepUp checks the fresh code a phone's admin sign-in must add to
 	// every approval (see ApproveLink).
 	stepUp StepUp
+	// notify tells the admin's notification address that a device waits
+	// (notify.Notifier.Notify); nil sends nothing. Set by UseNotifier.
+	notify func(kind, id string)
+}
+
+// UseNotifier gives the handler what tells the admin a device waits. It
+// is called once per new request, never for a claim's polls.
+func (h *LinkHandler) UseNotifier(notify func(kind, id string)) {
+	h.notify = notify
 }
 
 // DeviceKeys records a device's public key, once
@@ -97,6 +106,15 @@ func (h *LinkHandler) RequestLink(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "failed to create link request",
 		})
+	}
+
+	// The admin's notification, by the request's own id: one per request,
+	// in the background, and whatever becomes of it the device gets its
+	// code. Its polls (Claim) never come here.
+	if h.notify != nil {
+		if id, err := h.links.IDForCode(code); err == nil {
+			h.notify(repository.PendingDeviceWaiting, "link-"+id)
+		}
 	}
 
 	return c.JSON(LinkRequestResponse{

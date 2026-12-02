@@ -59,6 +59,16 @@ type AccountsHandler struct {
 	// person's admin access reaches the phones signed in with it at once
 	// (SetAdminAccess). Set by UseAdminDevices.
 	adminDevices *repository.AdminAuthRepository
+	// serviceChanged is told of a service the admin edited or removed, so
+	// a refused login reported for it stops waiting (PendingHandler.
+	// ClearServiceRefused). Set by UseServiceChanged.
+	serviceChanged func(serviceID string)
+}
+
+// UseServiceChanged tells the handler what to call when the admin edits
+// or removes a person's service.
+func (h *AccountsHandler) UseServiceChanged(f func(serviceID string)) {
+	h.serviceChanged = f
 }
 
 // UseAdminDevices gives the handler the phones' Manage server sign-ins.
@@ -1011,6 +1021,9 @@ func (h *AccountsHandler) UpdateService(c *fiber.Ctx) error {
 	if err != nil {
 		return h.serviceError(c, err)
 	}
+	if h.serviceChanged != nil {
+		h.serviceChanged(s.ID)
+	}
 	return c.JSON(fiber.Map{"service": s})
 }
 
@@ -1022,6 +1035,9 @@ func (h *AccountsHandler) DeleteService(c *fiber.Ctx) error {
 	}
 	if err := h.accounts.DeleteService(p.ID, c.Params("sid")); err != nil {
 		return h.serviceError(c, err)
+	}
+	if h.serviceChanged != nil {
+		h.serviceChanged(c.Params("sid"))
 	}
 	return c.JSON(fiber.Map{"deleted": true})
 }

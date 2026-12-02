@@ -16,6 +16,7 @@ import (
 	"github.com/stoutsolutions/alexandria-server/internal/config"
 	"github.com/stoutsolutions/alexandria-server/internal/handlers"
 	"github.com/stoutsolutions/alexandria-server/internal/middleware"
+	"github.com/stoutsolutions/alexandria-server/internal/notify"
 	"github.com/stoutsolutions/alexandria-server/internal/nowplaying"
 	"github.com/stoutsolutions/alexandria-server/internal/repository"
 	"github.com/stoutsolutions/alexandria-server/internal/vault"
@@ -27,6 +28,13 @@ import (
 // against the real routes. The database must already be connected and
 // migrated.
 func buildApp(cfg *config.Config) *fiber.App {
+	app, _ := buildAppWithNotifier(cfg)
+	return app
+}
+
+// buildAppWithNotifier is buildApp, also handing back the admin's
+// notifier, so a test can point its deliveries at a local receiver.
+func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 	app := fiber.New(fiber.Config{
 		AppName:      "Alexandria Server v1.1.0",
 		ErrorHandler: customErrorHandler,
@@ -131,6 +139,17 @@ func buildApp(cfg *config.Config) *fiber.App {
 	// A reset from a phone adds a fresh code, as an invite does.
 	provisionHandler.UseStepUp(adminAuthHandler.FreshCode)
 
+	// Pending actions: what waits for an admin, and the admin's own
+	// notification address, sealed with the same vault (internal/notify:
+	// the second outbound connection this server makes, and only to that
+	// address). A new link request is told once; a refused service login
+	// once per report; an admin's edit of a service clears its report.
+	pendingRepo := repository.NewPendingRepository(linkRepo)
+	notifier := notify.New(secrets)
+	pendingHandler := handlers.NewPendingHandler(pendingRepo, notifier)
+	linkHandler.UseNotifier(notifier.Notify)
+	accountsHandler.UseServiceChanged(pendingHandler.ClearServiceRefused)
+
 	// Unauthenticated on purpose: the app needs to know whether a
 	// companion exists and what it can do before it has been given a
 	// token. It reveals capabilities, never library contents.
@@ -224,6 +243,22 @@ func buildApp(cfg *config.Config) *fiber.App {
 	// stay unlimited.
 	admin.Post("/links/approve",
 		middleware.ForAdminDevices(authLimiter), linkHandler.ApproveLink)
+
+	// Everything waiting for an admin, in one list (handlers.
+	// PendingHandler): devices waiting for approval and service logins a
+	// person's app reports refused. The count is the cheap poll for the
+	// apps' badges and the page's.
+	admin.Get("/pending-actions", pendingHandler.List)
+	admin.Get("/pending-actions/count", pendingHandler.Count)
+	// The admin's notification address (ntfy, Discord or any https
+	// webhook): write-only, so GET answers whether one is set and its host,
+	// never the address. Changing it is "full" access for a person's
+	// account (middleware.AdminScopeGate). The test send counts toward the
+	// notifier's own rate cap.
+	admin.Get("/notify", pendingHandler.NotifyStatus)
+	admin.Put("/notify", pendingHandler.SetNotify)
+	admin.Delete("/notify", pendingHandler.ClearNotify)
+	admin.Post("/notify/test", pendingHandler.TestNotify)
 
 	// Phones' admin sign-ins: the web page's "Signed-in phones" list and
 	// its Revoke buttons, and a phone signing itself out (DELETE with its
@@ -366,6 +401,23 @@ func buildApp(cfg *config.Config) *fiber.App {
 	// guesses here and at the admin sign-in share one budget.
 	accounts.Post("/admin-sign-in", requireProfile, authLimiter,
 		adminAuthHandler.IssueAccountDeviceToken)
+	// A person's app saying which of their services refused the login their
+	// account gave it, or took it again: a service id of their own and
+	// nothing else (handlers.PendingHandler). Rate limited per client, on a
+	// limiter of its own, so it can never spend a sign-in's budget.
+	serviceReportLimiter := limiter.New(limiter.Config{
+		Max:          20,
+		Expiration:   time.Minute,
+		KeyGenerator: clientKey,
+		LimitReached: func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+				"error":  "too many reports; wait a minute",
+				"reason": "rate-limited",
+			})
+		},
+	})
+	accounts.Post("/services/refused", requireProfile, serviceReportLimiter, pendingHandler.ServiceRefused)
+	accounts.Post("/services/signed-in", requireProfile, serviceReportLimiter, pendingHandler.ServiceSignedIn)
 
 	// The library index describes the household's SERVERS, not any
 	// person, so anyone with a valid token may read it — and write it.
@@ -442,7 +494,7 @@ func buildApp(cfg *config.Config) *fiber.App {
 	stats.Get("/summary", statsHandler.GetSummary)
 	stats.Delete("/", statsHandler.DeleteOwnStats)
 
-	return app
+	return app, notifier
 }
 
 // listenNetwork is the kind of socket the configured listen address needs:

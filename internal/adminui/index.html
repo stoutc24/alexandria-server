@@ -362,6 +362,8 @@
       </div>
     </div>
     <div class="state" id="top-state" hidden>
+      <!-- What waits for an admin (GET /admin/pending-actions): "N waiting". -->
+      <button type="button" class="pill warn" id="waiting-pill" data-attn="pending" hidden></button>
       <span class="pill" id="key-pill"></span>
       <button class="small" id="backup-top">Back up</button>
       <button class="small quiet" id="signout-top">Sign out</button>
@@ -425,6 +427,12 @@
       </nav>
 
       <div>
+        <!-- The banner over every area while something waits for an admin,
+             with the way to it (renderPendingBanner). -->
+        <div class="panel att" id="pending-banner" role="status" hidden>
+          <div class="what"><span class="sev warn"></span><span id="pending-banner-text"></span></div>
+          <button class="small primary" id="pending-banner-go" data-attn="pending">Show</button>
+        </div>
         <section class="area" id="area-overview" aria-labelledby="h-overview">
           <div class="area-head">
             <div>
@@ -561,6 +569,28 @@
               <button class="primary" id="backup">Download backup</button>
               <button id="refresh">Refresh</button>
               <button id="signout">Sign out of this browser</button>
+            </div>
+          </div>
+          <!-- The admin's notification address (GET/PUT/DELETE /admin/notify):
+               write-only. The page never shows it again, only its host. -->
+          <div class="panel" id="notify-panel">
+            <h3>Notify me when something waits for an admin</h3>
+            <p class="hint">An https address this server posts one short line to when
+              a device is waiting for approval or a saved login was refused: a
+              ntfy topic, a Discord webhook, or any webhook that takes a POST. The
+              line never names anyone. The address works like a password, so it
+              is locked with the secrets key and never shown again.</p>
+            <dl class="kv"><dt>Address</dt><dd id="notify-state">…</dd></dl>
+            <dl class="kv"><dt>Deliveries</dt><dd id="notify-last">–</dd></dl>
+            <form class="row" id="notify-form" autocomplete="off" style="margin-top:11px">
+              <input class="grow" type="password" id="notify-url" spellcheck="false"
+                     autocomplete="off" placeholder="https://ntfy.sh/your-private-topic"
+                     aria-label="Notification address">
+              <button type="submit" class="primary">Save</button>
+            </form>
+            <div class="row" style="margin-top:11px">
+              <button type="button" id="notify-test">Send a test</button>
+              <button type="button" class="danger" id="notify-clear">Remove</button>
             </div>
           </div>
         </section>
@@ -763,6 +793,7 @@
   function showArea(name) {
     if (AREAS.indexOf(name) < 0) name = "overview";
     AREAS.forEach(function (a) { $("area-" + a).hidden = a !== name; });
+    if (seen) renderPendingBanner();
     document.querySelectorAll("#areas [data-area]").forEach(function (b) {
       if (b.dataset.area === name) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
@@ -836,6 +867,16 @@
           "Show", "signin:" + p.id]);
       }
     });
+    pendingCounts().refused.forEach(function (a) {
+      var who = a.profileName || "Someone";
+      items.push(["bad", who + "'s saved " + serviceLabel(a.serviceType) +
+        " login was refused by that server. Check it in their services.",
+        "Show", "services:" + a.profileId]);
+    });
+    if (seen.notify && seen.notify.set && seen.notify.lastDelivery && !seen.notify.lastDelivery.ok) {
+      items.push(["warn", "The last notification could not be delivered: " +
+        seen.notify.lastDelivery.reason + ".", "Details", "maint"]);
+    }
     var key = seen.svcAdmins ? seen.svcAdmins.available : null;
     if (key === false) {
       items.push(["warn", "No secrets key, so this server can't keep service logins " +
@@ -880,6 +921,107 @@
       : "not set · set ALEXANDRIA_SECRETS_KEY (see the README) and restart");
   }
 
+  // ---- what waits for an admin: the pill, the banner, notifications ----
+  //
+  // From GET /admin/pending-actions (seen.actions). A kind this page does
+  // not know is counted in the total and otherwise left alone.
+  var SERVICE_LABELS = {
+    abs: "Audiobookshelf", jellyfin: "Jellyfin", kavita: "Kavita", komga: "Komga",
+    navidrome: "Navidrome", booklore: "Grimmory", storyteller: "Storyteller",
+    stump: "Stump", calibreweb: "Calibre-Web", plex: "Plex", calibre: "Calibre"
+  };
+  function serviceLabel(t) { return SERVICE_LABELS[t] || t || "service"; }
+
+  function pendingCounts() {
+    var out = { total: 0, devices: 0, refused: [] };
+    (seen.actions || []).forEach(function (a) {
+      out.total++;
+      if (a.kind === "device-waiting") out.devices++;
+      else if (a.kind === "service-login-refused") out.refused.push(a);
+    });
+    return out;
+  }
+
+  function renderPendingBanner() {
+    var c = pendingCounts();
+    var pill = $("waiting-pill");
+    pill.hidden = c.total === 0;
+    setText(pill, c.total + " waiting");
+    var parts = [];
+    if (c.devices) parts.push(plural(c.devices, "device", "devices") + " to approve");
+    if (c.refused.length) parts.push(plural(c.refused.length, "refused login", "refused logins"));
+    var other = c.total - c.devices - c.refused.length;
+    if (other > 0) parts.push(plural(other, "other thing", "other things"));
+    // Not over the list it points to.
+    var onIt = !$("area-waiting").hidden && c.devices === c.total;
+    $("pending-banner").hidden = c.total === 0 || onIt;
+    setText($("pending-banner-text"), c.total
+      ? (c.total === 1 ? "1 thing is" : c.total + " things are") +
+        " waiting for you: " + parts.join(", ") + "."
+      : "");
+    setText($("pending-banner-go"), c.devices ? "Approve" : "Show");
+  }
+
+  function renderNotify(st) {
+    var state = $("notify-state"), last = $("notify-last");
+    if (!st) { setText(state, "…"); setText(last, "–"); return; }
+    if (!st.available) {
+      setText(state, "needs a secrets key · set ALEXANDRIA_SECRETS_KEY (see the README) and restart");
+      $("notify-form").hidden = true;
+    } else {
+      $("notify-form").hidden = false;
+      setText(state, st.unreadable
+        ? "set, but locked with an older secrets key · save it again"
+        : st.set ? "set · goes to " + st.host + (st.format === "discord" ? " (Discord)" : "")
+          : "not set");
+    }
+    $("notify-test").disabled = !st.set || st.unreadable;
+    $("notify-clear").disabled = !st.set;
+    var line = plural(st.delivered || 0, "delivered", "delivered");
+    if (st.failed) line += " · " + st.failed + " failed";
+    if (st.suppressed) line += " · " + st.suppressed + " held back (at most " +
+      st.maxPerMinute + " a minute, " + st.maxPerHour + " an hour)";
+    if (st.lastDelivery) {
+      line += st.lastDelivery.ok
+        ? " · last delivered " + ago(st.lastDelivery.at)
+        : " · last delivery failed " + ago(st.lastDelivery.at) + ": " + st.lastDelivery.reason;
+    }
+    setText(last, line);
+  }
+
+  function saveNotify(e) {
+    e.preventDefault();
+    var input = $("notify-url");
+    var url = input.value.trim();
+    if (!url) { toast("Paste the address first.", true); return; }
+    api("/admin/notify", { method: "PUT", body: JSON.stringify({ url: url }) })
+      .then(function (st) {
+        // The address leaves the page the moment it is kept.
+        input.value = "";
+        seen.notify = st;
+        renderNotify(st);
+        toast("Saved. Send a test to check it.");
+      }).catch(function (err) { toast(err.message, true); });
+  }
+
+  function testNotify() {
+    api("/admin/notify/test", { method: "POST" }).then(function (r) {
+      seen.notify = r.status;
+      renderNotify(r.status);
+      var d = r.delivery || {};
+      toast(d.ok ? "Sent. Check your phone." : "Not delivered: " + (d.reason || "unknown"), !d.ok, 4000);
+    }).catch(function (err) { toast(err.message, true); });
+  }
+
+  function clearNotify() {
+    if (!confirm("Stop notifications and forget the address?")) return;
+    api("/admin/notify", { method: "DELETE" }).then(function (st) {
+      seen.notify = st;
+      renderNotify(st);
+      toast("Removed.");
+    }).catch(function (err) { toast(err.message, true); });
+  }
+
   // A "Needs attention" button.
   function attention(what) {
     if (what === "waiting") {
@@ -893,6 +1035,22 @@
       });
     } else if (what === "maint") {
       goArea("maint");
+    } else if (what === "pending") {
+      // The pill and the banner: devices first (someone may be reading a
+      // code out right now), then the first refused login.
+      var waitingCounts = pendingCounts();
+      if (waitingCounts.devices) {
+        attention("waiting");
+      } else if (waitingCounts.refused.length) {
+        attention("services:" + waitingCounts.refused[0].profileId);
+      } else {
+        goArea("overview");
+      }
+    } else if (what.indexOf("services:") === 0) {
+      var sid = what.slice("services:".length);
+      goArea("people");
+      selectTab(sid, "services");
+      if (cards[sid]) cards[sid].el.scrollIntoView({ block: "start" });
     } else if (what.indexOf("signin:") === 0) {
       var id = what.slice("signin:".length);
       goArea("people");
@@ -2824,7 +2982,9 @@
   // Plex for a person is picked, not typed (owner, 2026-10-13): the admin
   // signs in to their own Plex on Plex's page, picks their server, then the
   // person, from everyone that server is shared with. This browser — never
-  // this server, which makes no outbound connections — asks plex.tv for
+  // this server, which never contacts plex.tv (its only outbound
+  // connections are to the household's own servers for account setup, and
+  // one fixed line to the admin's notification address) — asks plex.tv for
   // that person's key to the server and sends it here, where it is sealed
   // like a password. The page's Content-Security-Policy lets it reach
   // https://plex.tv and nothing else beyond this server.
@@ -3548,6 +3708,16 @@
       api("/admin/accounts/summary").catch(function (e) {
         if (e.status === 401) throw e;
         return null;
+      }),
+      // What waits for an admin, and the notification setting: the rest of
+      // the page works without either.
+      api("/admin/pending-actions").catch(function (e) {
+        if (e.status === 401) throw e;
+        return null;
+      }),
+      api("/admin/notify").catch(function (e) {
+        if (e.status === 401) throw e;
+        return null;
       })
     ]).then(function (r) {
       seen.pending = r[0].pending || [];
@@ -3559,6 +3729,13 @@
         seen.summary = {};
         (r[5].people || []).forEach(function (s) { seen.summary[s.profileId] = s; });
       }
+      // Older answer shapes or a failed read: the waiting devices alone.
+      seen.actions = r[6] ? (r[6].items || []) : seen.pending.map(function (p) {
+        return { kind: "device-waiting", code: p.code };
+      });
+      seen.notify = r[7];
+      renderPendingBanner();
+      renderNotify(seen.notify);
       renderPending(seen.pending);
       acctSync(seen.profiles);
       renderPeople();
@@ -3837,6 +4014,9 @@
   $("signout").addEventListener("click", signOut);
   $("backup").addEventListener("click", backup);
   $("svc-admin-form").addEventListener("submit", saveServiceAdmin);
+  $("notify-form").addEventListener("submit", saveNotify);
+  $("notify-test").addEventListener("click", testNotify);
+  $("notify-clear").addEventListener("click", clearNotify);
   $("revoke-all-phones").addEventListener("click", revokeAllPhones);
 
   // Which screen to draw: set-up if nobody has enrolled, the app if the
