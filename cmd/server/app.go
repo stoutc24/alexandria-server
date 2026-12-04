@@ -103,7 +103,9 @@ func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 	app.Server().HeaderReceived = middleware.BodyCap(cfg, profileRepo, adminAuthRepo)
 
 	catalogHandler := handlers.NewCatalogHandler(catalogRepo)
-	nowPlayingHandler := handlers.NewNowPlayingHandler(nowplaying.NewStore())
+	// cfg.PartyBootQuiet: for that long after start a device that is not
+	// playing cannot start a party (nowplaying.BootQuiet).
+	nowPlayingHandler := handlers.NewNowPlayingHandler(nowplaying.NewStore().QuietAfterBoot(cfg.PartyBootQuiet))
 	// Party guests: who may be invited by name, and who is a Kids profile.
 	nowPlayingHandler.UsePeople(profileRepo)
 	adminHandler := handlers.NewAdminHandler(profileRepo, cfg.DBPath)

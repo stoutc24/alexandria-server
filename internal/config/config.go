@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/stoutsolutions/alexandria-server/internal/vault"
 )
@@ -71,12 +72,24 @@ type Config struct {
 	// plex.tv for its own public IPv4 address every 15 minutes and asks the
 	// Plex server's new address who it is (/identity, no token).
 	PlexAddressWatch bool
+
+	// PartyBootQuiet: for this long after the server starts, a device
+	// that is not playing cannot start a party (nowplaying.BootQuiet: a
+	// restart forgets a live party, and an idle app's paused check-back
+	// must not become it before the leader reports again). Not a setting:
+	// Load always gives nowplaying.BootQuiet; zero (a test's config) is off.
+	PartyBootQuiet time.Duration
 }
 
 // defaultToken is the placeholder shipped in .env.example and the
 // Dockerfile. Booting with it would leave an open server, so it counts
 // as unset.
 const defaultToken = "change-me"
+
+// DefaultPartyBootQuiet is what Load gives PartyBootQuiet. It equals
+// nowplaying.BootQuiet (a test holds the two together; this package does
+// not import that one).
+const DefaultPartyBootQuiet = 90 * time.Second
 
 func Load() *Config {
 	cfg := &Config{
@@ -90,6 +103,8 @@ func Load() *Config {
 		TrustedProxies: trustedProxies(os.Getenv("ALEXANDRIA_TRUSTED_PROXIES")),
 
 		PlexAddressWatch: switchOn(os.Getenv("ALEXANDRIA_PLEX_ADDRESS_WATCH")),
+
+		PartyBootQuiet: DefaultPartyBootQuiet,
 	}
 
 	// Refuse to start rather than come up unauthenticated. This server

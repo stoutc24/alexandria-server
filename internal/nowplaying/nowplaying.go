@@ -395,6 +395,17 @@ const staleAfter = 90 * time.Second
 // read as a dead leader and hand the party off spuriously.
 const leaderLostAfter = 30 * time.Second
 
+// BootQuiet is how long after this server starts a device that is NOT
+// playing may not start a party (Store.QuietAfterBoot; the server arms it
+// at start). The store is memory only, so a restart forgets a live party,
+// and its leader's next report can be as far away as that app's retry
+// backoff (up to a minute). An idle app's paused check-back that arrived
+// first used to become the party: every follower was steered to a paused
+// foreign item for seconds and stopped (2026-12-04). staleAfter, so a
+// leader that was reporting when the server went down has had every
+// chance to report again.
+const BootQuiet = staleAfter
+
 // followerTTL: a follower that has not checked in this recently is
 // assumed gone (app closed, TV asleep), so the party goes quiet on its
 // own rather than pretending someone is still listening.
@@ -758,6 +769,9 @@ type Store struct {
 	// across restarts. A follower holding revision 57 across a restart
 	// used to be told "nothing new" forever (counter reset to 0).
 	bootMs int64
+	// quietUntilMs: until then a report that is not playing cannot start
+	// a session (BootQuiet). Zero = off (a store made for a test).
+	quietUntilMs int64
 }
 
 func NewStore() *Store {
@@ -782,6 +796,20 @@ func NewStore() *Store {
 		partyHosts:    make(map[string]string),
 		bootMs:        time.Now().UnixMilli(),
 	}
+}
+
+// QuietAfterBoot arms the boot quiet (BootQuiet) for d from the moment
+// this store was made. The server calls it once at start; a zero or
+// negative d leaves it off.
+func (s *Store) QuietAfterBoot(d time.Duration) *Store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d > 0 {
+		s.quietUntilMs = s.bootMs + d.Milliseconds()
+	} else {
+		s.quietUntilMs = 0
+	}
+	return s
 }
 
 // nextRevLocked advances and returns the profile's revision. Caller
@@ -851,6 +879,28 @@ func (s *Store) Report(profileID string, st State, opts ReportOpts) (State, Outc
 		// A dormant or vacant seat protects nobody: whoever is actually
 		// making noise now takes it.
 		prev.LeaderTokenID = ""
+	}
+	// A device that is NOT playing never starts a party over other
+	// people's heads (2026-12-04):
+	//   - right after this server started (BootQuiet): a restart forgot a
+	//     live party, and an idle app's paused check-back that came before
+	//     the leader's next report became the party;
+	//   - on a dormant or vacated seat while devices still follow.
+	// Followers were steered to a paused foreign item and stopped. Such a
+	// report is swallowed, as a legacy publisher's is while another device
+	// leads: nothing is stored, the device keeps what it plays and asks
+	// again at its heartbeat. A device that plays, the seat's own holder
+	// coming back, and an explicit take-over are untouched.
+	if !st.IsPlaying && !opts.TakeOver && !holder {
+		quiet := !had && nowMs < s.quietUntilMs
+		overFollowers := false
+		if had && prev.LeaderTokenID == "" {
+			followers, _, _ := s.presenceLocked(profileID)
+			overFollowers = len(followers) > 0
+		}
+		if quiet || overFollowers {
+			return s.readLocked(profileID, s.m[profileID], nowMs), OutcomeIgnored
+		}
 	}
 	otherHolds := had && prev.LeaderTokenID != "" && prev.LeaderTokenID != opts.DeviceID
 	switch {
