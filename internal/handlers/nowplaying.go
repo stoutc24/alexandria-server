@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"log"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -27,6 +29,11 @@ type NowPlayingHandler struct {
 	// people answers the invite routes' questions about profiles
 	// (nowplaying_guests.go); nil = invites unavailable.
 	people PartyPeople
+
+	// changesLogged: per follower ("profile|key"), the atMs of the song
+	// change last written to the log (logFollowerChange). Memory only.
+	changesMu     sync.Mutex
+	changesLogged map[string]int64
 }
 
 // longPollHold is how long GET /nowplaying?waitFor= may stay open. It
@@ -263,6 +270,10 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 		// kept for its token when it follows. Absent keeps what is kept;
 		// an invalid list is ignored, never refused.
 		Features []string `json:"features"`
+		// LastChange: how this follower's last song change went, and how
+		// long its app was frozen since its previous heartbeat
+		// (nowplaying.FollowerChange). Logged, never stored or acted on.
+		LastChange *nowplaying.FollowerChange `json:"lastChange"`
 	}
 	_ = c.BodyParser(&body)
 	// Older TVs mint their own key; anything newer is keyed on its
@@ -307,7 +318,37 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 			rev = r
 		}
 	}
+	if body.LastChange != nil {
+		h.logFollowerChange(c, profileID+"|"+key, body.LastChange.Clean())
+	}
 	return c.JSON(fiber.Map{"ok": true, "revision": rev})
+}
+
+// logFollowerChange writes one log line for a follower's song change (once
+// per change: its heartbeat repeats the report until the next one) and one
+// for a freeze of its app worth a line. Timings and a path name only; the
+// device is named as the access log names it (middleware.LogClient).
+func (h *NowPlayingHandler) logFollowerChange(c *fiber.Ctx, who string, change nowplaying.FollowerChange) {
+	fresh := false
+	if change.IsChange() {
+		h.changesMu.Lock()
+		if h.changesLogged == nil || len(h.changesLogged) > 4096 {
+			// Memory only, and bounded: a forgotten device logs its
+			// current change once more.
+			h.changesLogged = make(map[string]int64)
+		}
+		if h.changesLogged[who] != *change.AtMs {
+			h.changesLogged[who] = *change.AtMs
+			fresh = true
+		}
+		h.changesMu.Unlock()
+	}
+	switch {
+	case fresh:
+		log.Printf("party: follower %s song change %s", middleware.LogClient(c), change.LogFields())
+	case change.Frozen():
+		log.Printf("party: follower %s was frozen %s", middleware.LogClient(c), change.LogFields())
+	}
 }
 
 // Intent is a device proposing a state change: setPlaying, setPositionMs
