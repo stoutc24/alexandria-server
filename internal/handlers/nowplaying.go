@@ -147,6 +147,9 @@ func (h *NowPlayingHandler) Report(c *fiber.Ctx) error {
 		opts.SampledAtMs = *req.SampledAtServerMs
 	}
 
+	// A response-only hint (see below): never taken from a report.
+	st.NeedQueue = false
+
 	out, outcome := h.store.Report(profileID, st, opts)
 	switch outcome {
 	case nowplaying.OutcomeIgnored:
@@ -162,7 +165,22 @@ func (h *NowPlayingHandler) Report(c *fiber.Ctx) error {
 		}
 		return refused(c, "seat-held", label+" is leading this session", out)
 	}
-	return c.JSON(fiber.Map{"ok": true, "state": stamped(c, out)})
+	// The leader says it has a queue (queueLen) but none is stored here and
+	// this report carried none: this server lost it. The store is memory
+	// only, so that is every restart, and a leader sends its queue only
+	// when it changes. Ask for it: a leader that knows the hint attaches
+	// its queue to its next report; an older one ignores the field. Both
+	// at the top level and inside the state, for whichever a client reads.
+	answer := stamped(c, out)
+	body := fiber.Map{"ok": true}
+	if req.Queue == nil && out.QueueLen > 0 {
+		if _, stored := h.store.Queue(profileID); !stored {
+			answer.NeedQueue = true
+			body["needQueue"] = true
+		}
+	}
+	body["state"] = answer
+	return c.JSON(body)
 }
 
 // Get returns what this profile is playing, for a device that wants to

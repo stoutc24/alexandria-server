@@ -72,9 +72,18 @@ func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 	// No compressed request bodies (middleware.RefuseEncodedBodies): Fiber
 	// would unpack one with no size limit, before any sign-in.
 	app.Use(middleware.RefuseEncodedBodies)
+	// ${client}: which device asked (middleware.LogClient: a short id of
+	// its token record, never the token), so a party's requests can be
+	// told apart. The logger writes the line after the handlers ran, when
+	// the sign-in middleware has named the caller.
 	app.Use(logger.New(logger.Config{
-		Format: "${time} | ${status} | ${latency} | ${method} ${path}\n",
-		Next:   quietAccessLog,
+		Format: "${time} | ${status} | ${latency} | ${method} ${path} | ${client}\n",
+		CustomTags: map[string]logger.LogFunc{
+			"client": func(output logger.Buffer, c *fiber.Ctx, _ *logger.Data, _ string) (int, error) {
+				return output.WriteString(middleware.LogClient(c))
+			},
+		},
+		Next: quietAccessLog,
 	}))
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: "*",

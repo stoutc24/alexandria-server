@@ -348,6 +348,14 @@ type State struct {
 	YourRole         string `json:"yourRole,omitempty"`
 	YourGuestKey     string `json:"yourGuestKey,omitempty"`
 	PartyHostName    string `json:"partyHostName,omitempty"`
+	// NeedQueue is this server asking the LEADER for its queue again: the
+	// report says a queue exists (QueueLen) but none is stored here and the
+	// report carried none. The store is memory only, so a restart drops the
+	// queue while the leader, which sends it only when it changes, never
+	// learns: joiners then got no queue and re-joined at every song
+	// (2026-12-04). Set by the handler on the answer to a report only;
+	// never taken from a report and never stored (readLocked clears it).
+	NeedQueue bool `json:"needQueue,omitempty"`
 	// deviceVolumes is a fresh per-read copy of every device position by
 	// token, for VolumeFor. Unexported, so encoding/json and BodyParser
 	// never see it either way.
@@ -1831,6 +1839,7 @@ func (s *Store) readLocked(profileID string, st State, nowMs int64) State {
 	// The guest fields are per caller (the handler stamps them) or read
 	// here; nothing stored stands.
 	st.GuestsCanControl, st.YourRole, st.YourGuestKey, st.PartyHostName = nil, "", "", ""
+	st.NeedQueue = false
 	if g := s.guests[profileID]; g != nil && !st.Ended {
 		v := g.control
 		st.GuestsCanControl = &v

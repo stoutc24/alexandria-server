@@ -175,6 +175,30 @@ func requireAdminDevice(
 	}
 }
 
+// LogClient is a short, non-secret name for the calling device in the
+// access log: "d:" and the first six characters of its token RECORD's id
+// (the id the party line already shows other devices as a device key;
+// never the token itself), "a:" likewise for an admin device, "-" for
+// anything else. With it a party's requests can be told apart per device:
+// a log without it could not say which device a refused report came from
+// (2026-12-04).
+func LogClient(c *fiber.Ctx) string {
+	if id, _ := c.Locals(deviceIDLocalsKey).(string); id != "" {
+		return "d:" + shortLogID(id)
+	}
+	if id, _ := c.Locals(adminDeviceLocalsKey).(string); id != "" {
+		return "a:" + shortLogID(id)
+	}
+	return "-"
+}
+
+func shortLogID(id string) string {
+	if len(id) > 6 {
+		return id[:6]
+	}
+	return id
+}
+
 // AdminDevice returns the id of the admin device token that
 // authenticated this request, or "" when it was the browser's session
 // cookie or the environment token.
