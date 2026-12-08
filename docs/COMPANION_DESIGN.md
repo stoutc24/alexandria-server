@@ -725,6 +725,16 @@ the new fields reads exactly as it did before.
   `rejoin: true` (a join the person chose, sent before the join's GET)
   lifts the stop; a stop-all or the party's end forgets every stop.
   The answer is `{ok, stopped: <devices>, state}`.
+  **Stop-aware clients** (capability `nowplaying.takeover-stop-aware`)
+  send `stopAware`: `GET /nowplaying/?stopAware=1`, `stopAware: true` on
+  the `POST /follow` body (or `?stopAware=1`), and on the report body.
+  A stopped device then reads the LIVE party with
+  `stoppedByTakeover: {byLabel, atMs}` instead of the tombstone, so it
+  stops and leaves on that flag itself and keeps its party card with
+  Join right there. Its heartbeats are still answered `stopped: true`
+  (live state, flagged) and do not put it back; its refused report keeps
+  the tombstone (`ended: true`) with the flag added. Clients without
+  `stopAware` read exactly the tombstone as before.
 - **Drift** (`driftMs`, `driftMeasuredAtMs` on `POST /follow`): a
   follower's CLOCK drift as it last measured it — the party clock's
   target position (the leader's, extrapolated from the anchor) minus
