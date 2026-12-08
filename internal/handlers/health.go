@@ -95,6 +95,11 @@ var capabilities = []string{
 	// the lead; with stopOthers every other device reads ended: true for a
 	// while, and POST /follow {rejoin: true} lets one back in.
 	"nowplaying.takeover",
+	// ...and a client that sends stopAware (GET ?stopAware=1, the follow
+	// and report bodies) reads the live party with stoppedByTakeover
+	// {byLabel, atMs} while a take-over has it stopped, instead of the
+	// ended tombstone, so it can stop and still offer to join again.
+	"nowplaying.takeover-stop-aware",
 	// driftMs on POST /follow, listed per follower on the state.
 	"nowplaying.drift",
 	// Party volume: POST /nowplaying/volume (the party slider, or one

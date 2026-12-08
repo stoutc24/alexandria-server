@@ -97,3 +97,97 @@ func TestPartyTakeOverStopsTheOthersOverHTTP(t *testing.T) {
 		t.Fatalf("after the rejoin the TV reads %v", r)
 	}
 }
+
+// Stop-aware clients (2026-12-08: "I can't rejoin the party on any other
+// device"): a stopped device that sends stopAware reads the LIVE party
+// with stoppedByTakeover, so its card (and Join) stays; one that does not
+// still reads the tombstone.
+func TestPartyTakeOverStopAwareReadsTheLivePartyOverHTTP(t *testing.T) {
+	s := newTestServer(t)
+	host := s.partyPerson("A host", "Host phone", true, false)
+	tv := s.partyDevice(host, "Host TV")
+	tablet := s.partyDevice(host, "Host tablet")
+
+	found := false
+	for _, c := range s.expectStatus(http.StatusOK, "GET", "/health", nil, nil).body["capabilities"].([]any) {
+		found = found || c == "nowplaying.takeover-stop-aware"
+	}
+	if !found {
+		t.Fatal("/health does not list nowplaying.takeover-stop-aware")
+	}
+
+	s.hostParty(host)
+	s.expectStatus(http.StatusOK, "POST", "/api/v1/nowplaying/follow", map[string]any{"role": "follower", "deviceKey": "tv-uuid"}, tv.h())
+	s.expectStatus(http.StatusOK, "POST", "/api/v1/nowplaying/follow", map[string]any{"role": "follower"}, tablet.h())
+	took := s.expectStatus(http.StatusOK, "POST", "/api/v1/nowplaying/takeover", map[string]any{"stopOthers": true}, tablet.h())
+	rev := took.body["state"].(map[string]any)["revision"]
+
+	flagOf := func(name string, st map[string]any) map[string]any {
+		t.Helper()
+		f, _ := st["stoppedByTakeover"].(map[string]any)
+		if f == nil || f["byLabel"] != "Host tablet" || f["atMs"].(float64) <= 0 {
+			t.Fatalf("%s: no stoppedByTakeover in %v", name, st)
+		}
+		return f
+	}
+	// Stop-aware GET (plain and long-poll): live, flagged.
+	for name, path := range map[string]string{"get": "/api/v1/nowplaying/?stopAware=1", "long-poll": "/api/v1/nowplaying/?stopAware=1&waitFor=0"} {
+		for who, hdr := range map[string]map[string]string{"tv": tv.h(), "old leader": host.h()} {
+			r := s.expectStatus(http.StatusOK, "GET", path, nil, hdr)
+			if r.body["ended"] == true || r.body["isPlaying"] != true || r.str("leaderLabel") != "Host tablet" {
+				t.Fatalf("%s %s reads %v", who, name, r)
+			}
+			flagOf(who+" "+name, r.body)
+		}
+	}
+	// Without stopAware: the tombstone, exactly as before, no flag.
+	old := s.expectStatus(http.StatusOK, "GET", "/api/v1/nowplaying/", nil, tv.h())
+	if old.body["ended"] != true || old.body["stoppedByTakeover"] != nil {
+		t.Fatalf("an old client reads %v", old)
+	}
+	// The taker never sees the flag.
+	if r := s.expectStatus(http.StatusOK, "GET", "/api/v1/nowplaying/?stopAware=1", nil, tablet.h()); r.body["stoppedByTakeover"] != nil {
+		t.Fatalf("the taker reads %v", r)
+	}
+	// A stop-aware heartbeat (body field, and query): stopped, live, flagged, not re-added.
+	hb := s.expectStatus(http.StatusOK, "POST", "/api/v1/nowplaying/follow", map[string]any{"role": "follower", "deviceKey": "tv-uuid", "stopAware": true}, tv.h())
+	hst := hb.body["state"].(map[string]any)
+	if hb.body["stopped"] != true || hst["ended"] == true || hst["isPlaying"] != true {
+		t.Fatalf("a stop-aware heartbeat: %v", hb)
+	}
+	flagOf("heartbeat", hst)
+	hq := s.expectStatus(http.StatusOK, "POST", "/api/v1/nowplaying/follow?stopAware=1", map[string]any{"role": "viewer"}, host.h())
+	if hq.body["stopped"] != true {
+		t.Fatalf("a stop-aware viewer heartbeat: %v", hq)
+	}
+	flagOf("viewer heartbeat", hq.body["state"].(map[string]any))
+	if r := s.expectStatus(http.StatusOK, "GET", "/api/v1/nowplaying/", nil, tablet.h()); r.body["followerCount"].(float64) != 0 {
+		t.Fatalf("a stop-aware heartbeat put a device back: %v", r)
+	}
+	// The old leader's stop-aware report: still refused with the tombstone,
+	// now flagged; without stopAware no flag.
+	body := map[string]any{"source": "plex", "itemId": "plex:1", "title": "Song one", "isPlaying": true, "basedOnRevision": rev, "stopAware": true}
+	rep := s.do("PUT", "/api/v1/nowplaying/", body, host.h())
+	rst := rep.body["state"].(map[string]any)
+	if rep.status != http.StatusConflict || rep.str("code") != "seat-held" || rst["ended"] != true {
+		t.Fatalf("the old leader's stop-aware report: %d %v", rep.status, rep)
+	}
+	flagOf("report", rst)
+	delete(body, "stopAware")
+	if rep := s.do("PUT", "/api/v1/nowplaying/", body, host.h()); rep.body["state"].(map[string]any)["stoppedByTakeover"] != nil {
+		t.Fatalf("an old leader's report carries the flag: %v", rep)
+	}
+	// A report cannot plant the flag on the party.
+	s.expectStatus(http.StatusOK, "PUT", "/api/v1/nowplaying/", map[string]any{
+		"source": "plex", "itemId": "plex:1", "title": "Song one", "isPlaying": true, "basedOnRevision": rev,
+		"stoppedByTakeover": map[string]any{"byLabel": "x", "atMs": 1},
+	}, tablet.h())
+	if r := s.expectStatus(http.StatusOK, "GET", "/api/v1/nowplaying/?stopAware=1", nil, tablet.h()); r.body["stoppedByTakeover"] != nil {
+		t.Fatalf("a report planted the flag: %v", r)
+	}
+	// Join with rejoin: back in, no flag.
+	s.expectStatus(http.StatusOK, "POST", "/api/v1/nowplaying/follow", map[string]any{"role": "follower", "deviceKey": "tv-uuid", "rejoin": true, "stopAware": true}, tv.h())
+	if r := s.expectStatus(http.StatusOK, "GET", "/api/v1/nowplaying/?stopAware=1", nil, tv.h()); r.body["stoppedByTakeover"] != nil || r.body["followerCount"].(float64) != 1 {
+		t.Fatalf("after the rejoin the TV reads %v", r)
+	}
+}

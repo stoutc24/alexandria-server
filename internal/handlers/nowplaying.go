@@ -68,6 +68,13 @@ func stamped(c *fiber.Ctx, st nowplaying.State) nowplaying.State {
 // re-report), "seat-held" (another device leads; never apply),
 // "legacy-leader" (the playing device predates remote control),
 // "leader-asleep" (a suspended phone cannot be resumed from here).
+// stopAwareQuery is ?stopAware=1 (or true): the client understands
+// take-over stops (nowplaying.takeover-stop-aware).
+func stopAwareQuery(c *fiber.Ctx) bool {
+	v := c.Query("stopAware")
+	return v == "1" || v == "true"
+}
+
 func refused(c *fiber.Ctx, code, message string, st nowplaying.State) error {
 	return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 		"error": message,
@@ -103,6 +110,9 @@ func (h *NowPlayingHandler) Report(c *fiber.Ctx) error {
 		BasedOnRevision *int64                  `json:"basedOnRevision"`
 		ClaimSeat       bool                    `json:"claimSeat"`
 		TakeOver        bool                    `json:"takeOver"`
+		// StopAware: this client understands take-over stops; a refusal
+		// because one stopped it carries stoppedByTakeover on its state.
+		StopAware bool `json:"stopAware"`
 		// SampledAtServerMs: when the position was measured, on the
 		// server's clock (the reporter's clock plus its offset from
 		// GET /time). Optional; without it arrival time stands in.
@@ -138,6 +148,7 @@ func (h *NowPlayingHandler) Report(c *fiber.Ctx) error {
 		BasedOnRevision: req.BasedOnRevision,
 		ClaimSeat:       req.ClaimSeat,
 		TakeOver:        req.TakeOver,
+		StopAware:       req.StopAware,
 		// The store decides whether the queue lands, with the report and
 		// under the same lock: a device that another device's seat
 		// refuses cannot replace the party's queue.
@@ -154,8 +165,9 @@ func (h *NowPlayingHandler) Report(c *fiber.Ctx) error {
 		opts.SampledAtMs = *req.SampledAtServerMs
 	}
 
-	// A response-only hint (see below): never taken from a report.
+	// Response-only fields (see below): never taken from a report.
 	st.NeedQueue = false
+	st.StoppedByTakeover = nil
 
 	out, outcome := h.store.Report(profileID, st, opts)
 	switch outcome {
@@ -214,9 +226,11 @@ func (h *NowPlayingHandler) Get(c *fiber.Ctx) error {
 		}
 	}
 
-	// A device a take-over stopped reads the tombstone made for it.
+	// A device a take-over stopped reads the tombstone made for it, or,
+	// when it says it understands (?stopAware=1), the live party with
+	// stoppedByTakeover beside it.
 	deviceID, _ := middleware.Device(c)
-	st, ok := h.store.GetFor(profileID, deviceID)
+	st, ok := h.store.GetForDevice(profileID, stopAwareQuery(c), deviceID)
 	if !ok {
 		return c.SendStatus(fiber.StatusNoContent)
 	}
@@ -282,6 +296,11 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 		// tombstone made for it — unless it says this. Send it on a join
 		// the person chose, before the join's GET; never on a heartbeat.
 		Rejoin bool `json:"rejoin"`
+		// StopAware: this client understands take-over stops. A stopped
+		// device's heartbeat is then answered with the live party and
+		// stoppedByTakeover rather than the tombstone (still `stopped`,
+		// still not registered). The ?stopAware=1 query says the same.
+		StopAware bool `json:"stopAware"`
 	}
 	_ = c.BodyParser(&body)
 	// Older TVs mint their own key; anything newer is keyed on its
@@ -309,8 +328,8 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 	// The revision the join (or the refresh request) landed at: an
 	// anchor revision past it was taken after this device arrived.
 	features, _ := nowplaying.CleanFeatures(body.Features)
-	rev, ok, stoppedView := h.store.FollowDevice(profileID, key, deviceID, deviceLabel, body.Role,
-		body.DriftMs, body.DriftMeasuredAtMs, features, body.Rejoin)
+	rev, ok, stoppedView := h.store.FollowDeviceAware(profileID, key, deviceID, deviceLabel, body.Role,
+		body.DriftMs, body.DriftMeasuredAtMs, features, body.Rejoin, body.StopAware || stopAwareQuery(c))
 	if !ok {
 		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 			"error": "too many devices are following this person's playback",
@@ -318,8 +337,9 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 	}
 	if stoppedView != nil {
 		// Stopped by a take-over and not rejoining: not registered. A 200
-		// (an error would be retried), saying so, with the ended state its
-		// poll reads too.
+		// (an error would be retried), saying so, with the state its poll
+		// reads too: the tombstone, or for a stop-aware client the live
+		// party with stoppedByTakeover.
 		return c.JSON(fiber.Map{"ok": true, "revision": rev, "stopped": true, "state": stamped(c, *stoppedView)})
 	}
 	// Whose entry this is, for hand-overs (an Apple TV's key is a UUID).

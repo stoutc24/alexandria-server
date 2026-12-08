@@ -12,6 +12,16 @@ import "time"
 // own. The party itself plays on for the taker, and for any device that
 // joins it fresh. A stopped device's follow heartbeats in that window
 // do not put it back in the party; a follow with `rejoin: true` does.
+//
+// Stop-aware clients (2026-12-08: "I can't rejoin the party on any other
+// device"). The tombstone hid every stopped device's party card, so it
+// had no Join to press for two minutes. A client that sends stopAware
+// (GET ?stopAware=1, the follow body, the report body) reads the LIVE
+// party instead, with stoppedByTakeover {byLabel, atMs} beside it: it
+// stops and leaves on that flag itself and keeps the card, so Join is
+// right there. Its heartbeats still do not put it back; a refused report
+// keeps the tombstone (ended), with the flag added. Clients without it
+// read exactly what they read before.
 
 // stoppedTTL is how long a device stopped by a take-over is told the
 // party ended for it. Long enough for a sleeping TV or a phone in a
@@ -28,6 +38,18 @@ const maxStoppedPerProfile = 4 * MaxFollowersPerProfile
 type stoppedEntry struct {
 	at      time.Time
 	byLabel string
+}
+
+// TakeoverStop is State.StoppedByTakeover: who took the party over and
+// stopped the requesting device, and when (server ms).
+type TakeoverStop struct {
+	ByLabel string `json:"byLabel"`
+	AtMs    int64  `json:"atMs"`
+}
+
+// flag is the entry as a stop-aware client reads it.
+func (e stoppedEntry) flag() *TakeoverStop {
+	return &TakeoverStop{ByLabel: e.byLabel, AtMs: e.at.UnixMilli()}
 }
 
 // stoppedLocked returns the entry for the first of keys a take-over

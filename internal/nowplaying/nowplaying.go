@@ -220,6 +220,12 @@ type State struct {
 	Ended        bool   `json:"ended,omitempty"`
 	EndedByLabel string `json:"endedByLabel,omitempty"`
 	EndedAtMs    int64  `json:"endedAtMs,omitempty"`
+	// StoppedByTakeover: a take-over stopped the requesting device
+	// (takeover.go) and it said it understands that (stopAware). It reads
+	// the LIVE party with this beside it, instead of the tombstone older
+	// clients get, so it can stop and still offer to join again. Per
+	// response; never stored, never taken from a report.
+	StoppedByTakeover *TakeoverStop `json:"stoppedByTakeover,omitempty"`
 
 	// Intent bookkeeping. LastIntentRevision is the revision the most
 	// recent intent produced; a leader report based on anything older
@@ -504,6 +510,9 @@ type ReportOpts struct {
 	// instead" a person pressed.
 	ClaimSeat bool
 	TakeOver  bool
+	// StopAware: the reporter understands take-over stops; a refusal
+	// because one stopped it carries StoppedByTakeover on its tombstone.
+	StopAware bool
 	// HasPositionMs: the body carried positionMs; otherwise positionSec
 	// is promoted.
 	HasPositionMs bool
@@ -885,7 +894,11 @@ func (s *Store) Report(profileID string, st State, opts ReportOpts) (State, Outc
 			// A take-over stopped this device (takeover.go): refused
 			// whatever it asks, with the tombstone made for it, so it
 			// stops rather than leading or joining. Its queue is not held.
-			return s.stoppedViewLocked(profileID, prev, e, nowMs), OutcomeSeatHeld
+			view := s.stoppedViewLocked(profileID, prev, e, nowMs)
+			if opts.StopAware {
+				view.StoppedByTakeover = e.flag()
+			}
+			return view, OutcomeSeatHeld
 		}
 	}
 	// Whether this device holds the seat as stored, awake or not: the
@@ -1720,6 +1733,14 @@ func (s *Store) JoinFollow(profileID, deviceKey, tokenID, label, role string, dr
 // true. rejoin is the person asking to join again: the stop is lifted
 // first and the device joins as any other.
 func (s *Store) FollowDevice(profileID, deviceKey, tokenID, label, role string, driftMs *int64, driftMeasuredAtMs int64, features []string, rejoin bool) (rev int64, ok bool, stopped *State) {
+	return s.FollowDeviceAware(profileID, deviceKey, tokenID, label, role, driftMs, driftMeasuredAtMs, features, rejoin, false)
+}
+
+// FollowDeviceAware is FollowDevice for a client that says whether it
+// understands take-over stops (stopAware): for such a client a stopped
+// device's stopped is the LIVE party with StoppedByTakeover, not the
+// tombstone. Either way it is not registered.
+func (s *Store) FollowDeviceAware(profileID, deviceKey, tokenID, label, role string, driftMs *int64, driftMeasuredAtMs int64, features []string, rejoin, stopAware bool) (rev int64, ok bool, stopped *State) {
 	if role != RoleViewer && role != RoleController {
 		role = RoleFollower
 	}
@@ -1730,7 +1751,13 @@ func (s *Store) FollowDevice(profileID, deviceKey, tokenID, label, role string, 
 		s.unstopLocked(profileID, deviceKey, tokenID)
 	} else if st, has := s.m[profileID]; has && !st.Ended {
 		if e, isStopped := s.stoppedLocked(profileID, now, deviceKey, tokenID); isStopped {
-			view := s.stoppedViewLocked(profileID, st, e, now.UnixMilli())
+			var view State
+			if stopAware {
+				view = s.readLocked(profileID, st, now.UnixMilli())
+				view.StoppedByTakeover = e.flag()
+			} else {
+				view = s.stoppedViewLocked(profileID, st, e, now.UnixMilli())
+			}
 			return s.rev[profileID], true, &view
 		}
 	}
@@ -2025,6 +2052,14 @@ func (s *Store) Get(profileID string) (State, bool) {
 // follows under): a device a take-over stopped reads the tombstone made
 // for it (takeover.go) while the party plays on for everybody else.
 func (s *Store) GetFor(profileID string, keys ...string) (State, bool) {
+	return s.GetForDevice(profileID, false, keys...)
+}
+
+// GetForDevice is GetFor for a client that says whether it understands
+// take-over stops: with stopAware a stopped device reads the LIVE party
+// with StoppedByTakeover beside it (so it can stop and still offer a
+// join); without, the tombstone.
+func (s *Store) GetForDevice(profileID string, stopAware bool, keys ...string) (State, bool) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2033,6 +2068,10 @@ func (s *Store) GetFor(profileID string, keys ...string) (State, bool) {
 		return st, ok
 	}
 	if e, stopped := s.stoppedLocked(profileID, now, keys...); stopped {
+		if stopAware {
+			st.StoppedByTakeover = e.flag()
+			return st, true
+		}
 		return s.stoppedViewLocked(profileID, s.m[profileID], e, now.UnixMilli()), true
 	}
 	return st, true

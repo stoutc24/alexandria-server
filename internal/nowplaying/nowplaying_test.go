@@ -2279,3 +2279,47 @@ func TestAStopAllForgetsTheStops(t *testing.T) {
 		t.Fatalf("a new party after the stop-all: %v", out)
 	}
 }
+
+// Stop-aware clients read the live party with StoppedByTakeover; the
+// others the tombstone. Heartbeats stay out either way; a rejoin clears it.
+func TestStopAwareReadsTheLivePartyWithTheFlag(t *testing.T) {
+	s, _ := takeoverParty(t)
+	s.TakeOver("p", "tablet", "Tablet", true)
+	for _, key := range []string{"tv-token", "tv-uuid", "watch", "phone"} {
+		got, ok := s.GetForDevice("p", true, key)
+		if !ok || got.Ended || !got.IsPlaying || got.LeaderTokenID != "tablet" ||
+			got.StoppedByTakeover == nil || got.StoppedByTakeover.ByLabel != "Tablet" || got.StoppedByTakeover.AtMs == 0 {
+			t.Fatalf("%s (aware) reads %+v", key, got)
+		}
+		old, _ := s.GetForDevice("p", false, key)
+		if !old.Ended || old.StoppedByTakeover != nil {
+			t.Fatalf("%s (old) reads %+v", key, old)
+		}
+	}
+	if got, _ := s.GetForDevice("p", true, "tablet"); got.StoppedByTakeover != nil {
+		t.Fatalf("the taker is flagged: %+v", got)
+	}
+	_, ok, view := s.FollowDeviceAware("p", "watch", "watch", "Watch", RoleFollower, nil, 0, nil, false, true)
+	if !ok || view == nil || view.Ended || view.StoppedByTakeover == nil {
+		t.Fatalf("aware heartbeat: %v %+v", ok, view)
+	}
+	if st, _ := s.Get("p"); st.FollowerCount != 0 {
+		t.Fatalf("an aware heartbeat put a device back: %+v", st.Followers)
+	}
+	// The old leader's aware report: tombstone, flagged.
+	based := int64(0)
+	if st, _ := s.Get("p"); true {
+		based = st.Revision
+	}
+	got, out := s.Report("p", State{ItemID: "plex:1", Title: "t", IsPlaying: true},
+		ReportOpts{DeviceID: "phone", BasedOnRevision: &based, StopAware: true})
+	if out != OutcomeSeatHeld || !got.Ended || got.StoppedByTakeover == nil || got.StoppedByTakeover.ByLabel != "Tablet" {
+		t.Fatalf("aware report: %v %+v", out, got)
+	}
+	if _, ok, view := s.FollowDeviceAware("p", "watch", "watch", "Watch", RoleFollower, nil, 0, nil, true, true); !ok || view != nil {
+		t.Fatalf("rejoin: %v %+v", ok, view)
+	}
+	if got, _ := s.GetForDevice("p", true, "watch"); got.StoppedByTakeover != nil || got.FollowerCount != 1 {
+		t.Fatalf("after the rejoin: %+v", got)
+	}
+}
