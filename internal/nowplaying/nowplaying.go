@@ -765,6 +765,12 @@ type Store struct {
 	guests     map[string]*partyGuests
 	partyHosts map[string]string
 
+	// stopped[profile][device key or token id] = the devices a take-over
+	// with stopOthers stopped (takeover.go): each reads a tombstone made
+	// for it until stoppedTTL, an explicit rejoin, or the party's end.
+	// Memory only.
+	stopped map[string]map[string]stoppedEntry
+
 	// bootMs seeds every revision counter, so revisions are monotonic
 	// across restarts. A follower holding revision 57 across a restart
 	// used to be told "nothing new" forever (counter reset to 0).
@@ -794,6 +800,7 @@ func NewStore() *Store {
 		announced:     make(map[string][]int64),
 		guests:        make(map[string]*partyGuests),
 		partyHosts:    make(map[string]string),
+		stopped:       make(map[string]map[string]stoppedEntry),
 		bootMs:        time.Now().UnixMilli(),
 	}
 }
@@ -871,6 +878,15 @@ func (s *Store) Report(profileID string, st State, opts ReportOpts) (State, Outc
 		// next starts fresh — seat, anchor and intent bookkeeping alike.
 		had = false
 		prev = State{}
+		delete(s.stopped, profileID)
+	}
+	if had && opts.DeviceID != "" {
+		if e, stopped := s.stoppedLocked(profileID, now, opts.DeviceID); stopped {
+			// A take-over stopped this device (takeover.go): refused
+			// whatever it asks, with the tombstone made for it, so it
+			// stops rather than leading or joining. Its queue is not held.
+			return s.stoppedViewLocked(profileID, prev, e, nowMs), OutcomeSeatHeld
+		}
 	}
 	// Whether this device holds the seat as stored, awake or not: the
 	// only device whose queue may land with a refused (stale) report.
@@ -1694,12 +1710,30 @@ func (s *Store) JoinWithDrift(profileID, deviceKey, label, role string, driftMs 
 // once, so the Remote learns at once who can play an announcement; it
 // never asks the leader for a fresh anchor, which only a join does.
 func (s *Store) JoinFollow(profileID, deviceKey, tokenID, label, role string, driftMs *int64, driftMeasuredAtMs int64, features []string) (rev int64, ok bool) {
+	rev, ok, _ = s.FollowDevice(profileID, deviceKey, tokenID, label, role, driftMs, driftMeasuredAtMs, features, false)
+	return rev, ok
+}
+
+// FollowDevice is JoinFollow that knows about take-overs (takeover.go).
+// A device a take-over stopped (deviceKey or tokenID) is NOT registered
+// while the stop stands: stopped is the tombstone made for it, and ok is
+// true. rejoin is the person asking to join again: the stop is lifted
+// first and the device joins as any other.
+func (s *Store) FollowDevice(profileID, deviceKey, tokenID, label, role string, driftMs *int64, driftMeasuredAtMs int64, features []string, rejoin bool) (rev int64, ok bool, stopped *State) {
 	if role != RoleViewer && role != RoleController {
 		role = RoleFollower
 	}
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if rejoin {
+		s.unstopLocked(profileID, deviceKey, tokenID)
+	} else if st, has := s.m[profileID]; has && !st.Ended {
+		if e, isStopped := s.stoppedLocked(profileID, now, deviceKey, tokenID); isStopped {
+			view := s.stoppedViewLocked(profileID, st, e, now.UnixMilli())
+			return s.rev[profileID], true, &view
+		}
+	}
 	if s.followers[profileID] == nil {
 		s.followers[profileID] = make(map[string]presenceEntry)
 	}
@@ -1716,7 +1750,7 @@ func (s *Store) JoinFollow(profileID, deviceKey, tokenID, label, role string, dr
 			}
 		}
 		if len(s.followers[profileID]) >= MaxFollowersPerProfile {
-			return 0, false
+			return 0, false, nil
 		}
 	}
 	if !existed {
@@ -1742,7 +1776,7 @@ func (s *Store) JoinFollow(profileID, deviceKey, tokenID, label, role string, dr
 	s.lastActivity[profileID] = now
 	st, has := s.m[profileID]
 	if !has {
-		return 0, true
+		return 0, true, nil
 	}
 	featuresChanged := role == RoleFollower && features != nil && tokenID != "" && !st.Ended &&
 		s.setFeaturesLocked(profileID, tokenID, features)
@@ -1753,7 +1787,7 @@ func (s *Store) JoinFollow(profileID, deviceKey, tokenID, label, role string, dr
 		s.nextRevLocked(profileID)
 		s.notifyLocked(profileID)
 	}
-	return s.rev[profileID], true
+	return s.rev[profileID], true, nil
 }
 
 // RequestAnchorRefresh: a follower about to launch again (the leader
@@ -1982,9 +2016,31 @@ func (s *Store) Waiting(profileID string) int {
 // playing or the last report has gone stale.
 func (s *Store) Get(profileID string) (State, bool) {
 	now := time.Now()
-	nowMs := now.UnixMilli()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.getLocked(profileID, now)
+}
+
+// GetFor is Get for the device behind keys (its token id, the key it
+// follows under): a device a take-over stopped reads the tombstone made
+// for it (takeover.go) while the party plays on for everybody else.
+func (s *Store) GetFor(profileID string, keys ...string) (State, bool) {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.getLocked(profileID, now)
+	if !ok || st.Ended {
+		return st, ok
+	}
+	if e, stopped := s.stoppedLocked(profileID, now, keys...); stopped {
+		return s.stoppedViewLocked(profileID, s.m[profileID], e, now.UnixMilli()), true
+	}
+	return st, true
+}
+
+// getLocked is Get under the caller's write lock.
+func (s *Store) getLocked(profileID string, now time.Time) (State, bool) {
+	nowMs := now.UnixMilli()
 	st, ok := s.m[profileID]
 	if !ok {
 		return State{}, false
@@ -2001,6 +2057,7 @@ func (s *Store) Get(profileID string) (State, bool) {
 		delete(s.edits, profileID)
 		delete(s.anchorRefresh, profileID)
 		delete(s.withdrawn, profileID)
+		delete(s.stopped, profileID)
 		s.dropPartyAudioLocked(profileID)
 		return State{}, false
 	}
@@ -2014,6 +2071,7 @@ func (s *Store) Get(profileID string) (State, bool) {
 			delete(s.edits, profileID)
 			delete(s.lastActivity, profileID)
 			delete(s.withdrawn, profileID)
+			delete(s.stopped, profileID)
 			s.dropPartyAudioLocked(profileID)
 			return State{}, false
 		}
@@ -2144,6 +2202,7 @@ func (s *Store) EndBy(profileID, deviceID, deviceLabel, reason string) EndOutcom
 		delete(s.edits, profileID)
 		delete(s.anchorRefresh, profileID)
 		delete(s.withdrawn, profileID)
+		delete(s.stopped, profileID)
 		// The tombstone carries no party audio: the volumes, what the
 		// devices can do and any announcement go now, its bytes zeroed.
 		s.dropPartyAudioLocked(profileID)
@@ -2178,6 +2237,7 @@ func (s *Store) EndBy(profileID, deviceID, deviceLabel, reason string) EndOutcom
 	delete(s.lastActivity, profileID)
 	delete(s.anchorRefresh, profileID)
 	delete(s.withdrawn, profileID)
+	delete(s.stopped, profileID)
 	s.dropPartyAudioLocked(profileID)
 	// Revisions deliberately SURVIVE a clear: a follower that reconnects
 	// must never see a revision go backwards, which it would read as

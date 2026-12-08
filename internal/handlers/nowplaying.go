@@ -214,7 +214,9 @@ func (h *NowPlayingHandler) Get(c *fiber.Ctx) error {
 		}
 	}
 
-	st, ok := h.store.Get(profileID)
+	// A device a take-over stopped reads the tombstone made for it.
+	deviceID, _ := middleware.Device(c)
+	st, ok := h.store.GetFor(profileID, deviceID)
 	if !ok {
 		return c.SendStatus(fiber.StatusNoContent)
 	}
@@ -274,6 +276,12 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 		// long its app was frozen since its previous heartbeat
 		// (nowplaying.FollowerChange). Logged, never stored or acted on.
 		LastChange *nowplaying.FollowerChange `json:"lastChange"`
+		// Rejoin: the person asked to join (again). A device that a
+		// take-over stopped (POST /takeover with stopOthers) is kept out
+		// of the party for a while — its heartbeats are answered with the
+		// tombstone made for it — unless it says this. Send it on a join
+		// the person chose, before the join's GET; never on a heartbeat.
+		Rejoin bool `json:"rejoin"`
 	}
 	_ = c.BodyParser(&body)
 	// Older TVs mint their own key; anything newer is keyed on its
@@ -301,12 +309,18 @@ func (h *NowPlayingHandler) Follow(c *fiber.Ctx) error {
 	// The revision the join (or the refresh request) landed at: an
 	// anchor revision past it was taken after this device arrived.
 	features, _ := nowplaying.CleanFeatures(body.Features)
-	rev, ok := h.store.JoinFollow(profileID, key, deviceID, deviceLabel, body.Role,
-		body.DriftMs, body.DriftMeasuredAtMs, features)
+	rev, ok, stoppedView := h.store.FollowDevice(profileID, key, deviceID, deviceLabel, body.Role,
+		body.DriftMs, body.DriftMeasuredAtMs, features, body.Rejoin)
 	if !ok {
 		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 			"error": "too many devices are following this person's playback",
 		})
+	}
+	if stoppedView != nil {
+		// Stopped by a take-over and not rejoining: not registered. A 200
+		// (an error would be retried), saying so, with the ended state its
+		// poll reads too.
+		return c.JSON(fiber.Map{"ok": true, "revision": rev, "stopped": true, "state": stamped(c, *stoppedView)})
 	}
 	// Whose entry this is, for hand-overs (an Apple TV's key is a UUID).
 	h.store.NoteToken(profileID, key, deviceID)
@@ -644,6 +658,53 @@ func (h *NowPlayingHandler) HandOver(c *fiber.Ctx) error {
 		return refused(c, "guest-cannot-lead", "a guest's device can't lead the party", st)
 	}
 	return c.JSON(fiber.Map{"ok": true, "state": stamped(c, st)})
+}
+
+// TakeOver: a device in the party (or the seat holder) takes the lead
+// itself and, with stopOthers, stops every other device of the party
+// (owner, 2026-12-07: "join as leader and kick all devices"). Body
+// {"stopOthers": bool}; without stopOthers it is a hand-over to itself.
+// The seat moves to this device's token as with POST /handover, so its
+// first report must be based on the revision answered here. Each stopped
+// device — the followers, Home cards and Remotes, and the old leader —
+// reads a state with ended: true and endedByLabel this device for a
+// while (nowplaying.stoppedTTL), on its GET, its follow heartbeat and its
+// refused report alike, so it stops as on a stop-all; a follow with
+// rejoin: true lets it back in. Refusals: no-session (404),
+// not-in-party, guest-cannot-lead (409, with the state); a guest's device
+// is refused by PartyScope first (403 guest-not-allowed).
+func (h *NowPlayingHandler) TakeOver(c *fiber.Ctx) error {
+	profileID := partyProfileID(c)
+	if profileID == "" {
+		return unauthorizedProfile(c)
+	}
+	if partyGuest(c) != nil {
+		return guestRefused(c)
+	}
+	deviceID, deviceLabel := middleware.Device(c)
+	var body struct {
+		StopOthers bool `json:"stopOthers"`
+	}
+	if len(c.Body()) > 0 {
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "invalid request body",
+			})
+		}
+	}
+	st, outcome, stopped := h.store.TakeOver(profileID, deviceID, deviceLabel, body.StopOthers)
+	switch outcome {
+	case nowplaying.OutcomeNoSession:
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+			"error": "nothing is playing",
+			"code":  "no-session",
+		})
+	case nowplaying.OutcomeNotInParty:
+		return refused(c, "not-in-party", "only a device in the party can take the lead", st)
+	case nowplaying.OutcomeNotAllowed:
+		return refused(c, "guest-cannot-lead", "a guest's device can't lead the party", st)
+	}
+	return c.JSON(fiber.Map{"ok": true, "stopped": stopped, "state": stamped(c, st)})
 }
 
 // Time is the party's clock: the same server instant every state

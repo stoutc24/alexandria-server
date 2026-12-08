@@ -2076,3 +2076,206 @@ func TestPhone1197StyleReportsBehaveExactlyAsAtHead(t *testing.T) {
 		t.Fatalf("12: %v %+v", ok, r12)
 	}
 }
+
+// Take over and stop the others (owner, 2026-12-07). A party of a phone
+// leading, a TV following under a minted key, a tablet following and a
+// Remote: the tablet takes the lead and stops the rest.
+func takeoverParty(t *testing.T) (*Store, int64) {
+	t.Helper()
+	s := NewStore()
+	rev := int64(0)
+	if _, out := s.Report("p", State{Source: "plex", ItemID: "plex:1", Title: "t", PositionMs: 1000, IsPlaying: true, Rate: 1, DurationSec: 300},
+		ReportOpts{DeviceID: "phone", DeviceLabel: "Phone", BasedOnRevision: &rev}); out != OutcomeOK {
+		t.Fatalf("report: %v", out)
+	}
+	s.JoinFollow("p", "tv-uuid", "tv-token", "Living Room TV", RoleFollower, nil, 0, nil)
+	s.JoinFollow("p", "tablet", "tablet", "Tablet", RoleFollower, nil, 0, nil)
+	s.JoinFollow("p", "tablet:remote", "tablet", "Tablet", RoleController, nil, 0, nil)
+	s.JoinFollow("p", "watch", "watch", "Watch", RoleFollower, nil, 0, nil)
+	st, _ := s.Get("p")
+	return s, st.Revision
+}
+
+func TestTakeOverStopsTheOthers(t *testing.T) {
+	s, before := takeoverParty(t)
+	st, out, stopped := s.TakeOver("p", "tablet", "Tablet", true)
+	if out != OutcomeOK {
+		t.Fatalf("take-over: %v", out)
+	}
+	if st.LeaderTokenID != "tablet" || st.LeaderLabel != "Tablet" || st.Ended || !st.IsPlaying {
+		t.Fatalf("the taker's state: %+v", st)
+	}
+	if st.Revision <= before || st.LastIntentRevision != st.Revision || st.HandedOverAtMs == 0 {
+		t.Fatalf("the revision did not move for the taker: %+v", st)
+	}
+	if st.HandedOverFrom != "phone" || st.HandedOverByLabel != "Tablet" {
+		t.Fatalf("who took the seat: from %q by %q", st.HandedOverFrom, st.HandedOverByLabel)
+	}
+	if stopped != 3 { // TV, watch, the old leader
+		t.Fatalf("stopped %d devices, want 3", stopped)
+	}
+	if st.FollowerCount != 0 {
+		t.Fatalf("followers left in the party: %+v", st.Followers)
+	}
+	if st.Controllers != 1 {
+		t.Fatalf("the taker's own Remote must stay: %d controllers", st.Controllers)
+	}
+
+	// The taker and a device that never was in the party read it live.
+	for _, key := range []string{"tablet", "kitchen"} {
+		got, ok := s.GetFor("p", key)
+		if !ok || got.Ended || !got.IsPlaying || got.LeaderTokenID != "tablet" {
+			t.Fatalf("%s reads %+v", key, got)
+		}
+	}
+	// Every stopped device reads ended, by the taker, paused — the TV by
+	// its token or its minted key alike.
+	for _, key := range []string{"tv-token", "tv-uuid", "watch", "phone"} {
+		got, ok := s.GetFor("p", key)
+		if !ok || !got.Ended || got.IsPlaying || got.EndedByLabel != "Tablet" || got.EndedAtMs == 0 || got.StartAtMs != 0 {
+			t.Fatalf("%s reads %+v", key, got)
+		}
+	}
+	// The stored party is untouched.
+	if raw, _ := s.Get("p"); raw.Ended || !raw.IsPlaying {
+		t.Fatalf("the party itself ended: %+v", raw)
+	}
+
+	// The old leader's report: refused with its tombstone, its queue not held.
+	based := st.Revision
+	q := []QueueItem{{Source: "plex", ItemID: "plex:9"}}
+	got, out := s.Report("p", State{ItemID: "plex:1", Title: "t", IsPlaying: true},
+		ReportOpts{DeviceID: "phone", BasedOnRevision: &based, TakeOver: true, Queue: &q})
+	if out != OutcomeSeatHeld || !got.Ended || got.EndedByLabel != "Tablet" || got.HandedOverFrom != "phone" {
+		t.Fatalf("the old leader's report: %v %+v", out, got)
+	}
+	if _, held := s.takeHeldLocked("p", "phone"); held {
+		t.Fatal("a stopped device's queue was held")
+	}
+
+	// The taker's first report on the new revision leads.
+	if _, out := s.Report("p", State{ItemID: "plex:1", Title: "t", IsPlaying: true, PositionMs: 5000},
+		ReportOpts{DeviceID: "tablet", BasedOnRevision: &based, HasPositionMs: true}); out != OutcomeOK {
+		t.Fatalf("the taker's report: %v", out)
+	}
+	// And a fresh member joins and follows normally.
+	if _, ok, view := s.FollowDevice("p", "kitchen", "kitchen", "Kitchen", RoleFollower, nil, 0, nil, false); !ok || view != nil {
+		t.Fatalf("a fresh member was stopped: %v %+v", ok, view)
+	}
+	if live, _ := s.GetFor("p", "kitchen"); live.Ended || live.FollowerCount != 1 {
+		t.Fatalf("the fresh member: %+v", live)
+	}
+}
+
+func TestStoppedHeartbeatDoesNotRejoinButRejoinDoes(t *testing.T) {
+	s, _ := takeoverParty(t)
+	s.TakeOver("p", "tablet", "Tablet", true)
+	for _, c := range []struct{ key, token string }{{"tv-uuid", "tv-token"}, {"watch", "watch"}, {"phone", "phone"}} {
+		_, ok, view := s.FollowDevice("p", c.key, c.token, "x", RoleFollower, nil, 0, nil, false)
+		if !ok || view == nil || !view.Ended || view.EndedByLabel != "Tablet" {
+			t.Fatalf("%s heartbeat: %v %+v", c.key, ok, view)
+		}
+	}
+	// The legacy join path is held out too.
+	s.Join("p", "watch", "Watch", RoleFollower)
+	if st, _ := s.Get("p"); st.FollowerCount != 0 {
+		t.Fatalf("a stopped heartbeat put a device back: %+v", st.Followers)
+	}
+	// An explicit rejoin lifts the stop, for its key and its token.
+	if _, ok, view := s.FollowDevice("p", "tv-uuid", "tv-token", "Living Room TV", RoleFollower, nil, 0, nil, true); !ok || view != nil {
+		t.Fatalf("rejoin: %v %+v", ok, view)
+	}
+	if st, _ := s.GetFor("p", "tv-token"); st.Ended || st.FollowerCount != 1 {
+		t.Fatalf("after the rejoin the TV reads %+v", st)
+	}
+	if st, _ := s.GetFor("p", "watch"); !st.Ended {
+		t.Fatal("one device's rejoin let another back in")
+	}
+}
+
+func TestStoppedWindowLapses(t *testing.T) {
+	s, _ := takeoverParty(t)
+	s.TakeOver("p", "tablet", "Tablet", true)
+	s.mu.Lock()
+	for k, e := range s.stopped["p"] {
+		e.at = e.at.Add(-stoppedTTL - time.Second)
+		s.stopped["p"][k] = e
+	}
+	s.mu.Unlock()
+	if st, _ := s.GetFor("p", "watch"); st.Ended {
+		t.Fatalf("the stop outlived stoppedTTL: %+v", st)
+	}
+	s.mu.Lock()
+	n := len(s.stopped["p"])
+	s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d lapsed stops kept", n)
+	}
+	if _, ok, view := s.FollowDevice("p", "watch", "watch", "Watch", RoleFollower, nil, 0, nil, false); !ok || view != nil {
+		t.Fatalf("a heartbeat after the window: %v %+v", ok, view)
+	}
+}
+
+func TestTakeOverRefusals(t *testing.T) {
+	s, _ := takeoverParty(t)
+	if _, out, _ := s.TakeOver("nobody", "tablet", "", true); out != OutcomeNoSession {
+		t.Fatalf("no session: %v", out)
+	}
+	if _, out, _ := s.TakeOver("p", "stranger", "Stranger", true); out != OutcomeNotInParty {
+		t.Fatalf("a device in no party: %v", out)
+	}
+	if _, out, _ := s.TakeOver("p", "", "", true); out != OutcomeNotInParty {
+		t.Fatalf("an unnamed device: %v", out)
+	}
+	s.JoinFollow("p", "guest-phone", "guest-phone", "A guest", RoleFollower, nil, 0, nil)
+	s.MarkGuestPresence("p", "guest-phone", "A guest", "gk")
+	if _, out, _ := s.TakeOver("p", "guest-phone", "A guest", true); out != OutcomeNotAllowed {
+		t.Fatalf("a guest's device: %v", out)
+	}
+	if st, _ := s.Get("p"); st.LeaderTokenID != "phone" || st.FollowerCount != 4 {
+		t.Fatalf("a refusal changed the party: %+v", st)
+	}
+}
+
+func TestTakeOverByTheHolderAndWithoutStopping(t *testing.T) {
+	s, before := takeoverParty(t)
+	// Without stopOthers: a hand-over to itself; nobody is stopped.
+	st, out, stopped := s.TakeOver("p", "watch", "Watch", false)
+	if out != OutcomeOK || stopped != 0 || st.LeaderTokenID != "watch" || st.FollowerCount != 2 {
+		t.Fatalf("plain take-over: %v %d %+v", out, stopped, st)
+	}
+	if got, _ := s.GetFor("p", "phone"); got.Ended {
+		t.Fatal("a plain take-over stopped the old leader")
+	}
+	// The holder without stopOthers: nothing changes.
+	again, out, _ := s.TakeOver("p", "watch", "Watch", false)
+	if out != OutcomeOK || again.Revision != st.Revision {
+		t.Fatalf("a no-op moved the revision: %v %d -> %d", out, st.Revision, again.Revision)
+	}
+	// The holder with stopOthers: only the stopping.
+	st2, out, stopped := s.TakeOver("p", "watch", "Watch", true)
+	if out != OutcomeOK || stopped != 2 || st2.LeaderTokenID != "watch" || st2.Revision <= st.Revision || st2.Revision <= before {
+		t.Fatalf("holder stop: %v %d %+v", out, stopped, st2)
+	}
+	if got, _ := s.GetFor("p", "tablet"); !got.Ended || got.EndedByLabel != "Watch" {
+		t.Fatalf("the tablet reads %+v", got)
+	}
+}
+
+func TestAStopAllForgetsTheStops(t *testing.T) {
+	s, _ := takeoverParty(t)
+	s.TakeOver("p", "tablet", "Tablet", true)
+	s.EndBy("p", "tablet", "Tablet", "stop-all")
+	s.mu.Lock()
+	n := len(s.stopped["p"])
+	s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a stop-all kept %d stops", n)
+	}
+	// The old leader starts a new party at once: it leads.
+	rev := int64(0)
+	if _, out := s.Report("p", State{ItemID: "plex:2", Title: "u", IsPlaying: true},
+		ReportOpts{DeviceID: "phone", BasedOnRevision: &rev}); out != OutcomeOK {
+		t.Fatalf("a new party after the stop-all: %v", out)
+	}
+}

@@ -299,6 +299,7 @@ var wantRoutes = []string{
 	"POST /api/v1/nowplaying/live",
 	"POST /api/v1/nowplaying/live/:id/audio",
 	"POST /api/v1/nowplaying/live/:id/end",
+	"POST /api/v1/nowplaying/takeover",
 	"POST /api/v1/nowplaying/volume",
 	"POST /api/v1/stats/events",
 	"PUT /api/v1/admin/notify",

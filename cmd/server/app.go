@@ -488,6 +488,8 @@ func buildAppWithNotifier(cfg *config.Config) (*fiber.App, *notify.Notifier) {
 	np.Post("/intent", nowPlayingHandler.Intent)
 	// The seat holder makes another device the leader.
 	np.Post("/handover", nowPlayingHandler.HandOver)
+	// A device in the party takes the lead itself, and may stop the rest.
+	np.Post("/takeover", nowPlayingHandler.TakeOver)
 	np.Delete("/", nowPlayingHandler.Clear)
 	// Party audio: the party's volume and each device's own level.
 	np.Post("/volume", nowPlayingHandler.SetVolume)

@@ -91,6 +91,10 @@ var capabilities = []string{
 	// ...and so may any device in the party (2026-10-30); the state then
 	// carries handedOverFrom and handedOverByLabel for the old leader.
 	"nowplaying.handover-any",
+	// POST /nowplaying/takeover {stopOthers}: a device in the party takes
+	// the lead; with stopOthers every other device reads ended: true for a
+	// while, and POST /follow {rejoin: true} lets one back in.
+	"nowplaying.takeover",
 	// driftMs on POST /follow, listed per follower on the state.
 	"nowplaying.drift",
 	// Party volume: POST /nowplaying/volume (the party slider, or one

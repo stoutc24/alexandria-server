@@ -710,6 +710,21 @@ the new fields reads exactly as it did before.
   leader is dropped from the followers list, and `handedOverAtMs` plus
   the bumped revision make the new leader read the state before it
   leads.
+- **Take over** (`POST /nowplaying/takeover {stopOthers}`): a device in
+  the party (any live presence of its token) or the seat holder takes
+  the seat itself, as a hand-over to itself would (never a guest's:
+  403 `guest-not-allowed`; 409 `not-in-party`, `guest-cannot-lead`;
+  404 `no-session`). With `stopOthers: true` every other device —
+  followers, Home cards, Remotes and the old leader — is stopped for
+  `stoppedTTL` (2 min): it leaves the followers list, and its GET, its
+  `POST /follow` (answered `{ok, stopped: true, state}`, not
+  registered) and its refused PUT (409 `seat-held`) all carry a
+  tombstone made for it — `ended: true`, paused, `endedByLabel` the
+  taker — so it stops exactly as on a stop-all. The party plays on for
+  the taker and for devices that join fresh. `POST /follow` with
+  `rejoin: true` (a join the person chose, sent before the join's GET)
+  lifts the stop; a stop-all or the party's end forgets every stop.
+  The answer is `{ok, stopped: <devices>, state}`.
 - **Drift** (`driftMs`, `driftMeasuredAtMs` on `POST /follow`): a
   follower's CLOCK drift as it last measured it — the party clock's
   target position (the leader's, extrapolated from the anchor) minus
@@ -721,7 +736,7 @@ the new fields reads exactly as it did before.
   revision.
 
 `/health` advertises `time`, `nowplaying.scheduled-start`,
-`nowplaying.handover` and `nowplaying.drift` for these; the
+`nowplaying.handover`, `nowplaying.takeover` and `nowplaying.drift` for these; the
 pre-announce rides `nowplaying.scheduled-start` (an older follower
 sees a `startItemId` it ignores). There is no per-device room-delay
 API: a room's output-chain delay is a knob on the device itself.
