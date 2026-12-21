@@ -13,7 +13,7 @@
 # line is the MINIMUM version: building with a newer Go is fine, and an
 # out-of-support Go (1.22 was) ships without the standard library's
 # security fixes.
-FROM golang:1.27-alpine@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523 AS builder
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 WORKDIR /build
 
