@@ -50,7 +50,18 @@ noted. Anything else may 404.
 
 Auth: `POST /login {username,password}` → `user.token` (legacy token; no
 refresh), `user.id`, **`userDefaultLibraryId` (required on the phone)**.
-Then `Authorization: Bearer <token>` on every `/api` call. Covers:
+Then `Authorization: Bearer <token>` on every `/api` call.
+With `-abs-auth=both|v3` (internal/showcase/abs_auth.go, read from ABS
+v3.0.0 `server/Auth.js` and `server/auth/TokenManager.js`; see the README's
+showcase section) the mock plays ABS 2.26+ / 3.0 instead: `user.accessToken`
+(HS256 JWT, `type: "access"`, `exp`), `user.refreshToken` only with
+`x-return-tokens: true`, `POST /auth/refresh` (`x-refresh-token`, rotating,
+grace window; `401 {error: "No refresh token provided" | "Invalid refresh
+token" | "Invalid token type" | "Refresh token expired"}`), `POST /logout`
+(`{redirect_url: null}`), and in `v3` no `user.token` anywhere (`/login`,
+`/api/me`) and `401 Unauthorized` (plain text) for any bearer or `?token=`
+that is not an unexpired access token. `serverVersion` is `2.30.0` (both) or
+`3.0.0` (v3); legacy keeps `2.17.0`. Covers:
 `GET /api/items/{id}/cover` (phone, no query) / `?width=800` (TV), with the
 Bearer header. Streaming: `POST /api/items/{id}/play` → `audioTracks[].
 contentUrl` (relative ok), fetched with the Bearer header; **must support

@@ -792,6 +792,35 @@ diagnostics** shows how far each start landed from the party clock.
 
 ---
 
+## The showcase mock (for developers)
+
+`cmd/showcase` is a mock media server with an invented catalog, used for
+the store screenshots and to test the apps. It speaks the Audiobookshelf
+dialect on `:13378`, Jellyfin on `:8096` and Plex on `:32400`; any username
+and password signs in. What it serves is listed in
+[docs/showcase-api-inventory.md](docs/showcase-api-inventory.md).
+
+```bash
+go run ./cmd/showcase                      # as always: ABS before 2.26
+go run ./cmd/showcase -abs-auth=v3 -abs-access-ttl=30s -abs-refresh-grace=20s
+```
+
+Audiobookshelf sign-in flags (the Audiobookshelf dialect only):
+
+| Flag | Default | What it does |
+|---|---|---|
+| `-abs-auth` | `legacy` | `legacy`: ABS before 2.26. `/login` answers only `user.token`, and no token is checked (the mock as it always was). `both`: ABS 2.26 to 2.x. `/login` answers `user.token` and `user.accessToken`, plus `user.refreshToken` with `x-return-tokens: true` (otherwise `null`, and an HttpOnly `refresh_token` cookie); `POST /auth/refresh` and `POST /logout` exist; the API takes the legacy token or an unexpired access token. `v3`: ABS 3.0. No `user.token`; the API takes only an unexpired access token, so the legacy token, a refresh token or an expired access token gets `401`, in the header or in `?token=` |
+| `-abs-access-ttl` | `1h` | How long an access token lasts (`both`, `v3`). Whole seconds; tests use a few |
+| `-abs-refresh-ttl` | `720h` | How long a refresh token and its session last |
+| `-abs-refresh-grace` | `10m` | How long a just-replaced refresh token still answers `POST /auth/refresh`, with the pair already rotated |
+
+`POST /auth/refresh` with `x-refresh-token` (or the cookie) rotates: it
+answers the login shape with a new `accessToken` and a new `refreshToken`
+(`null` when it came from the cookie). `POST /logout` with `x-refresh-token`
+ends that session (`?allDevices=1`: every session). Covers
+(`/api/items/:id/cover`, `/api/authors/:id/image`) need no token in any mode,
+as in Audiobookshelf.
+
 ## Privacy, terms and license
 
 - [Privacy policy](legal/PRIVACY_POLICY.md): what the server stores, and

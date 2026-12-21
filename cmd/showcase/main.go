@@ -30,13 +30,30 @@ func main() {
 	jfAddr := flag.String("jellyfin", ":8096", "listen address for the Jellyfin dialect")
 	plexAddr := flag.String("plex", ":32400", "listen address for the Plex dialect")
 	clips := flag.String("clips", defaultClipsDir(), "directory of rendered clips (tools/showcase/makeclips.swift)")
+	absAuth := flag.String("abs-auth", showcase.ABSAuthLegacy,
+		"Audiobookshelf sign-in to play: legacy (before 2.26, only user.token, nothing checked), "+
+			"both (2.26-2.x: token + accessToken/refreshToken), v3 (3.0: no legacy token, access tokens only)")
+	absAccessTTL := flag.Duration("abs-access-ttl", showcase.DefaultABSAccessTTL, "access token life (both, v3); whole seconds")
+	absRefreshTTL := flag.Duration("abs-refresh-ttl", showcase.DefaultABSRefreshTTL, "refresh token life (both, v3)")
+	absGrace := flag.Duration("abs-refresh-grace", showcase.DefaultABSRefreshGrace, "how long a rotated refresh token still answers (both, v3)")
 	flag.Parse()
+	if !showcase.ValidABSAuth(*absAuth) {
+		log.Fatalf("-abs-auth: %q is not legacy, both or v3", *absAuth)
+	}
+	if *absAccessTTL < time.Second || *absRefreshTTL < time.Second || *absGrace <= 0 {
+		log.Fatalf("-abs-access-ttl and -abs-refresh-ttl must be at least 1s, -abs-refresh-grace above zero")
+	}
 
 	ids := showcase.ClipIDs(*clips)
 	cat := showcase.Build(time.Now(), ids)
 	// Plex and Jellyfin each get half the films, shows and artists, so a
 	// Home that merges both servers shows two libraries, not one twice.
 	absSrv := showcase.New(cat, *clips)
+	absSrv.ABSAuth = *absAuth
+	absSrv.ABSAccessTTL, absSrv.ABSRefreshTTL, absSrv.ABSRefreshGrace = *absAccessTTL, *absRefreshTTL, *absGrace
+	if *absAuth != showcase.ABSAuthLegacy {
+		log.Printf("showcase: Audiobookshelf auth %s (access %s, refresh %s, grace %s)", *absAuth, *absAccessTTL, *absRefreshTTL, *absGrace)
+	}
 	plexSrv := showcase.New(cat.Half(0), *clips)
 	jfSrv := showcase.New(cat.Half(1), *clips)
 	log.Printf("showcase: %d books, %d albums/%d tracks, %d films, %d shows/%d episodes, %d clips (%s)",

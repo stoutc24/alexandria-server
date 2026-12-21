@@ -24,7 +24,18 @@ func (s *Server) ABSHandler() http.Handler {
 	mux.HandleFunc("/healthcheck", func(w http.ResponseWriter, r *http.Request) { ok(w, map[string]any{"status": "ok"}) })
 	mux.HandleFunc("/status", s.absStatus)
 	mux.HandleFunc("/login", s.absLogin)
-	mux.HandleFunc("/api/", s.absAPI)
+	if s.absTokens() {
+		// ABS 2.26+ (abs_auth.go); before that these paths fell to "/".
+		mux.HandleFunc("/auth/refresh", s.absRefresh)
+		mux.HandleFunc("/logout", s.absLogout)
+	}
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		if !s.absAuthorized(r) {
+			absUnauthorized(w)
+			return
+		}
+		s.absAPI(w, r)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = fmt.Fprint(w, "<html><body><h1>Alexandria Showcase — Audiobookshelf dialect</h1></body></html>")
@@ -33,7 +44,7 @@ func (s *Server) ABSHandler() http.Handler {
 }
 
 func (s *Server) absStatus(w http.ResponseWriter, r *http.Request) {
-	ok(w, map[string]any{"isInit": true, "language": "en-us", "authMethods": []string{"local"}, "authFormData": map[string]any{}, "serverVersion": "2.17.0"})
+	ok(w, map[string]any{"isInit": true, "language": "en-us", "authMethods": []string{"local"}, "authFormData": map[string]any{}, "serverVersion": s.absVersion()})
 }
 
 func (s *Server) absLogin(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +58,10 @@ func (s *Server) absLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Invalid user or password"})
 		return
 	}
+	if s.absTokens() {
+		s.absTokenLogin(w, r)
+		return
+	}
 	ok(w, map[string]any{
 		"user":                 s.absUser(),
 		"userDefaultLibraryId": absLibrary,
@@ -56,7 +71,7 @@ func (s *Server) absLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) absUser() map[string]any {
-	return map[string]any{
+	u := map[string]any{
 		"id": absUserID, "username": absUser, "type": "admin", "token": s.Token,
 		"mediaProgress": s.absMediaProgress(),
 		"bookmarks":     s.absBookmarks(),
@@ -64,6 +79,10 @@ func (s *Server) absUser() map[string]any {
 		"permissions":         map[string]any{"download": true, "update": true, "delete": true, "upload": true, "accessAllLibraries": true, "accessAllTags": true, "accessExplicitContent": true},
 		"librariesAccessible": []string{}, "itemTagsSelected": []string{},
 	}
+	if s.absMode() == ABSAuthV3 {
+		delete(u, "token") // gone from ABS 3.0
+	}
+	return u
 }
 
 func (s *Server) absMediaProgress() []map[string]any {
@@ -478,7 +497,7 @@ func (s *Server) absPlay(w http.ResponseWriter, r *http.Request, b *Book) {
 		"displayTitle": b.Title, "displayAuthor": b.Author.Name, "coverPath": "/covers/" + b.ID + ".jpg",
 		"duration": b.Duration, "playMethod": 0, "mediaPlayer": "flutter",
 		"deviceInfo":    map[string]any{"id": "showcase", "clientName": "Alexandria"},
-		"serverVersion": "2.17.0", "date": s.cat.Now.Format("2006-01-02"), "dayOfWeek": s.cat.Now.Weekday().String(),
+		"serverVersion": s.absVersion(), "date": s.cat.Now.Format("2006-01-02"), "dayOfWeek": s.cat.Now.Weekday().String(),
 		"timeListening": 0, "startTime": cur, "currentTime": cur,
 		"startedAt": ms(s.cat.Now), "updatedAt": ms(s.cat.Now),
 		"audioTracks": []map[string]any{s.absTrack(b)},

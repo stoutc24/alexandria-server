@@ -25,6 +25,14 @@ type Server struct {
 	covers   sync.Map // cache key → []byte (JPEG)
 	// Accepts any credentials; this is a stage set, not a server.
 	Token string
+	// ABSAuth is the Audiobookshelf sign-in generation the ABS dialect
+	// plays (abs_auth.go): "" or "legacy" (today's), "both" or "v3".
+	// The TTLs and grace are ABS's own defaults when zero.
+	ABSAuth         string
+	ABSAccessTTL    time.Duration
+	ABSRefreshTTL   time.Duration
+	ABSRefreshGrace time.Duration
+	absAuth         absAuthState
 	// Mutable "state" the apps write back: progress by catalog id, so a
 	// screenshot session that plays something sees it move. In memory.
 	mu       sync.Mutex
