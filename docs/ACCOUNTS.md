@@ -100,7 +100,8 @@ People → **Sign-in & services**:
      (those are admin-wide).
    - **Audiobookshelf**: their own username and password. (ABS 2.26+ API
      keys made for one user would be better, but the apps don't sign in
-     with them yet.)
+     with them yet.) A token is a poor choice: see *Audiobookshelf 3.0 and
+     tokens* below.
 2. **Invite to sign in.** The invite is shown **once**: a code to read out
    (`K7QF-2M9X`) and a link to text them. It works once and expires in 7 days.
    For a person who already has a sign-in, the same button makes a
@@ -446,6 +447,40 @@ Clients: phone, Mac, Windows, Apple TV, Samsung / Fire TV. On a TV the
 services go into the TV profile that showed the code.
 
 ---
+
+## Audiobookshelf 3.0 and tokens
+
+Audiobookshelf 3.0 (2026-12-20) removed the legacy user token, which never
+expired. `POST /login` now answers `user.accessToken` (a JWT, an hour by
+default; servers from 2.26 already sent it) and, only with the header
+`x-return-tokens: true`, a 30-day `user.refreshToken`, which rotates on every
+`POST /auth/refresh`. A bearer must be an unexpired access token or an API
+key made in ABS's Settings; a legacy token or a refresh token gets 401.
+
+What this server does about it (capability `accounts.abs-token-check`):
+
+- **What a device is handed does not change.** A `password` login hands the
+  username and password, and every device signs in to ABS itself, so each
+  holds its own session and its own refresh token. A refresh token shared
+  between devices would rotate under the others and sign them out; an access
+  token would die within the hour. Neither is ever stored or handed out.
+- **A typed ABS `token` login is checked.** Only the JWT payload is read (no
+  signature): an access or refresh token is refused `400 abs-token-expires`
+  on add and edit; an API key (`type: "api"`), a legacy token, or anything
+  that is not an ABS JWT is kept as typed.
+- **The admin's services list warns** (`GET /admin/profiles/:id/services`, and
+  the service an add or edit answers): `warning: "abs-legacy-token"` (an old
+  user token: fine on 2.x, refused by 3.0) or `warning: "abs-expiring-token"`
+  (an access or refresh token saved before the check). Absent otherwise. The
+  page and an admin phone show it on the service and steer to a password.
+- **Making accounts and Change access** sign in with the kept Server Admin
+  password every time (never a stored token), prefer `accessToken` over
+  `token`, send `x-return-tokens: true`, and hand the refresh token back to
+  `POST /logout` (`x-refresh-token`) when the run ends, so a run leaves no
+  30-day session behind. A server older than 2.26 returns only `token` and
+  works as before.
+- **Server Admin sign-ins** keep a password, never a token, for the same
+  reasons.
 
 ## Not built yet
 

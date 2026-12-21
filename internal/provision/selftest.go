@@ -235,15 +235,20 @@ func as(base, username, password string) Admin {
 }
 
 func (absProvider) signInAs(ctx context.Context, hc *http.Client, base, username, password string) error {
-	_, err := absSignIn(ctx, hc, as(base, username, password))
-	return err
+	_, done, err := absSignIn(ctx, hc, as(base, username, password))
+	if err != nil {
+		return err
+	}
+	done()
+	return nil
 }
 
 func (absProvider) removeTestAccounts(ctx context.Context, hc *http.Client, admin Admin, prefix string) ([]string, error) {
-	c, err := absSignIn(ctx, hc, admin)
+	c, done, err := absSignIn(ctx, hc, admin)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	var list struct {
 		Users []struct {
 			ID       string `json:"id"`

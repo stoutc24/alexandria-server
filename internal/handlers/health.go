@@ -146,6 +146,14 @@ var capabilities = []string{
 	// /admin/profiles/:id/{account,invite,services}. "accounts.services"
 	// is added at run time when a secrets key is set.
 	"accounts",
+	// Audiobookshelf 3.0 (2026-12-20) dropped the never-expiring user
+	// token. An ABS "token" login typed for a person that is an access or
+	// a refresh token is refused 400 "abs-token-expires"; the admin's
+	// services list carries warning "abs-legacy-token" (an old user token,
+	// still fine on 2.x) or "abs-expiring-token" (one saved before the
+	// check). What a device is handed is unchanged: a password login stays
+	// a password, and each device signs in to ABS with it on its own.
+	"accounts.abs-token-check",
 	// Alexandria Link (2026-11-08): POST /link/request takes the device's
 	// publicKey, and the claim answers deviceKey: true once that key is
 	// the minted device's — a code link gets its profile's services. No

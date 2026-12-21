@@ -797,3 +797,39 @@ func TestAccountsAMovedServiceNeedsItsLoginAgain(t *testing.T) {
 		t.Fatalf("a renamed Plex person: %v", svc)
 	}
 }
+
+// Audiobookshelf 3.0 (2026-12-20): an ABS access or refresh token typed as
+// a person's "token" login is refused, an old user token is kept with a
+// warning, and /health says this server checks.
+func TestAccountsABSTokenCheck(t *testing.T) {
+	s := newTestServer(t, withSecretsKey)
+	admin := bearer(testAPIToken)
+	r := s.do("POST", "/api/v1/admin/profiles", map[string]any{"name": "Sam Rivera"}, admin)
+	profileID := r.body["profile"].(map[string]any)["id"].(string)
+	path := "/api/v1/admin/profiles/" + profileID + "/services"
+	jwt := func(payload string) string {
+		enc := base64.RawURLEncoding.EncodeToString
+		return enc([]byte(`{"alg":"HS256"}`)) + "." + enc([]byte(payload)) + ".c2ln"
+	}
+
+	r = s.do("POST", path, map[string]any{"type": "abs", "baseUrl": "https://abs.example",
+		"loginKind": "token", "token": jwt(`{"userId":"u1","type":"access","exp":9}`)}, admin)
+	if r.status != 400 || r.str("reason") != "abs-token-expires" {
+		t.Fatalf("access token: %d %s", r.status, r)
+	}
+	r = s.do("POST", path, map[string]any{"type": "abs", "baseUrl": "https://abs.example",
+		"loginKind": "token", "token": jwt(`{"userId":"u1","username":"sam"}`)}, admin)
+	if r.status != 201 || r.body["service"].(map[string]any)["warning"] != "abs-legacy-token" {
+		t.Fatalf("legacy token: %d %s", r.status, r)
+	}
+	r = s.do("GET", path, nil, admin)
+	if w := r.body["services"].([]any)[0].(map[string]any)["warning"]; w != "abs-legacy-token" {
+		t.Fatalf("list warning %v", w)
+	}
+
+	r = s.do("GET", "/health", nil, nil)
+	caps, _ := json.Marshal(r.body["capabilities"])
+	if !strings.Contains(string(caps), `"accounts.abs-token-check"`) {
+		t.Fatalf("capabilities %s", caps)
+	}
+}

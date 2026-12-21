@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Audiobookshelf (advplyr/audiobookshelf server/controllers/UserController.js
 // and LibraryController.js, read 2026-10-14):
-//   - POST /login {username, password} → {user: {accessToken, token}};
+//   - POST /login {username, password} → {user: {accessToken, token}}
+//     (token is gone from 3.0; refreshToken with x-return-tokens: true);
+//   - POST /logout with x-refresh-token ends that session;
 //   - GET /api/users (admin) → {users: [{id, username, type}]}, type being
 //     root, admin, user or guest;
 //   - GET /api/libraries → {libraries: [{id, name}]} (every one, for an
@@ -26,27 +29,58 @@ func (absProvider) Capability() Capability {
 	return Capability{Type: "abs", Create: true, Reset: true, Email: EmailOptional}
 }
 
-func absSignIn(ctx context.Context, hc *http.Client, admin Admin) (*client, error) {
+// absSignIn signs in as admin and returns a client carrying the session's
+// bearer, and done, which ends that session again; call it (defer) once
+// the work is over.
+//
+// Audiobookshelf 3.0 (2026-12-20) removed the legacy never-expiring
+// user.token: /login answers user.accessToken (a JWT that lasts an hour by
+// default) and, only when asked with x-return-tokens: true, a 30-day
+// user.refreshToken. Servers from 2.26 answer both, older ones only token.
+// Every flow here is a handful of calls made right after the sign-in, so
+// the access token never needs refreshing and nothing is stored: each run
+// signs in afresh with the kept password. Every /login makes a session on
+// the server (from 2.26), so done hands the refresh token back to /logout
+// rather than leaving one more 30-day session per run; an older server
+// returns no refresh token and done does nothing.
+func absSignIn(ctx context.Context, hc *http.Client, admin Admin) (*client, func(), error) {
 	c := newClient(hc, admin.BaseURL)
 	var login struct {
 		User struct {
-			AccessToken string `json:"accessToken"`
-			Token       string `json:"token"`
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+			Token        string `json:"token"`
 		} `json:"user"`
 	}
-	if err := c.call(ctx, http.MethodPost, "/login",
-		map[string]string{"username": admin.Username, "password": admin.Password}, &login); err != nil {
-		return nil, signIn(err)
+	c.header.Set("x-return-tokens", "true")
+	err := c.call(ctx, http.MethodPost, "/login",
+		map[string]string{"username": admin.Username, "password": admin.Password}, &login)
+	c.header.Del("x-return-tokens")
+	if err != nil {
+		return nil, nil, signIn(err)
 	}
 	token := login.User.AccessToken
 	if token == "" {
 		token = login.User.Token
 	}
 	if token == "" {
-		return nil, &SignInError{Err: errors.New("Audiobookshelf gave no token")}
+		return nil, nil, &SignInError{Err: errors.New("Audiobookshelf gave no token")}
 	}
 	c.header.Set("Authorization", "Bearer "+token)
-	return c, nil
+	refresh := login.User.RefreshToken
+	done := func() {
+		if refresh == "" {
+			return
+		}
+		// Best effort, and even when the run's own context has ended: a
+		// session left behind only expires by itself.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		out := newClient(hc, admin.BaseURL)
+		out.header.Set("x-refresh-token", refresh)
+		_ = out.call(ctx, http.MethodPost, "/logout", nil, nil)
+	}
+	return c, done, nil
 }
 
 func absLibraries(ctx context.Context, c *client) ([]Library, error) {
@@ -60,18 +94,20 @@ func absLibraries(ctx context.Context, c *client) ([]Library, error) {
 }
 
 func (absProvider) Libraries(ctx context.Context, hc *http.Client, admin Admin) ([]Library, error) {
-	c, err := absSignIn(ctx, hc, admin)
+	c, done, err := absSignIn(ctx, hc, admin)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	return absLibraries(ctx, c)
 }
 
 func (absProvider) Ensure(ctx context.Context, hc *http.Client, admin Admin, p Person, allowReset bool) (Result, error) {
-	c, err := absSignIn(ctx, hc, admin)
+	c, done, err := absSignIn(ctx, hc, admin)
 	if err != nil {
 		return Result{}, err
 	}
+	defer done()
 
 	var list struct {
 		Users []struct {
@@ -198,18 +234,20 @@ func absAccess(ctx context.Context, c *client, username string) (AccessState, er
 }
 
 func (absProvider) GetAccess(ctx context.Context, hc *http.Client, admin Admin, username string) (AccessState, error) {
-	c, err := absSignIn(ctx, hc, admin)
+	c, done, err := absSignIn(ctx, hc, admin)
 	if err != nil {
 		return AccessState{}, err
 	}
+	defer done()
 	return absAccess(ctx, c, username)
 }
 
 func (absProvider) SetAccess(ctx context.Context, hc *http.Client, admin Admin, username string, want Access) (AccessState, error) {
-	c, err := absSignIn(ctx, hc, admin)
+	c, done, err := absSignIn(ctx, hc, admin)
 	if err != nil {
 		return AccessState{}, err
 	}
+	defer done()
 	u, err := absAccount(ctx, c, username)
 	if err != nil {
 		return AccessState{}, err

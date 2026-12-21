@@ -834,7 +834,11 @@ type AccountService struct {
 	Plex *PlexService `json:"plex,omitempty"`
 	// Unreadable is true when the stored login no longer opens — the
 	// server key changed since it was saved. The admin re-enters it.
-	Unreadable  bool                `json:"unreadable,omitempty"`
+	Unreadable bool `json:"unreadable,omitempty"`
+	// Warning names a kept login that will not keep working, for the
+	// admin to replace (abs_token.go): "abs-legacy-token" or
+	// "abs-expiring-token". Absent when there is nothing to say.
+	Warning     string              `json:"warning,omitempty"`
 	Priority    int                 `json:"priority"`
 	UpdatedAt   int64               `json:"updatedAt"`
 	Credentials *ServiceCredentials `json:"-"`
@@ -1026,6 +1030,7 @@ func (r *AccountRepository) ListServices(profileID string, withSecrets bool) ([]
 			case err == nil:
 				s.Username = c.Username
 				s.HasSecret = c.Password != "" || c.Token != "" || c.APIKey != ""
+				s.Warning = absTokenWarning(s.Type, s.LoginKind, c.Token)
 				if withSecrets {
 					s.Credentials = c
 				}
@@ -1073,7 +1078,7 @@ func validateInput(in *ServiceInput) error {
 	if len(in.Name) > 80 {
 		in.Name = clip(in.Name, 80)
 	}
-	return nil
+	return checkABSToken(*in)
 }
 
 // AddService sets a service up for a person, last in priority order.

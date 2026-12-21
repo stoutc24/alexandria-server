@@ -1782,8 +1782,11 @@
   var TYPE_HINTS = {
     jellyfin: "Use their own Jellyfin login, never a dashboard API key " +
               "(those are admin-wide).",
-    // Not an ABS API key yet: the apps don't sign in with one.
-    abs: "Their own Audiobookshelf username and password.",
+    // Not an ABS API key yet: the apps don't sign in with one. Each device
+    // signs in with the password and keeps its own session: Audiobookshelf
+    // 3 dropped the old never-expiring token.
+    abs: "Their own Audiobookshelf username and password (Audiobookshelf 3 no " +
+         "longer accepts the old token).",
     kavita: "Their login, or an API key they made in Kavita.",
     plex: "Sign in with Plex, pick your server, then the person: anyone you " +
           "share it with, Home users and friends alike. No address or token to type."
@@ -2192,6 +2195,15 @@
           : s.loginKind === "plexuser"
             ? "The server key changed since this was saved — edit it and pick the person again."
             : "The server key changed since this was saved — enter it again.";
+      }
+      // Audiobookshelf 3.0 takes neither the old user token nor a
+      // short-lived sign-in token (abs_token.go on the server).
+      else if (s.warning === "abs-legacy-token") {
+        warn = "This is an old Audiobookshelf token, which Audiobookshelf 3 no longer " +
+               "accepts. Save their username and password instead.";
+      } else if (s.warning === "abs-expiring-token") {
+        warn = "This Audiobookshelf token expires (or signs other devices out). " +
+               "Save their username and password instead.";
       }
       // With no secrets key the server cannot open the saved login or save a
       // new one. It keeps the stored login through any edit
