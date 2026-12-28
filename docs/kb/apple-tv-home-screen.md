@@ -18,6 +18,14 @@ last, and Recently Added the newest. If you hide a library from Home, a
 film that another library still holds stays on Home. (Apple TV builds
 before 198 showed a poster for every copy.)
 
+## A show with several new episodes
+
+From Apple TV build 233, Alexandria's own Home has two rows, **Recently
+Added · Movies** and **Recently Added · TV Shows**. A show appears once,
+however many of its episodes are new, and a film or show held by both Plex
+and Jellyfin appears once. Two copies whose name or year differ still show
+as two cards.
+
 ## More than one person on the Apple TV
 
 The rows show what the last person to use Alexandria was watching. When the

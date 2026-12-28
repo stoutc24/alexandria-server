@@ -194,6 +194,24 @@ it. The player's **Quality** row (in its Audio & Video panel) still changes
 just the video that is playing. Trailers and Live TV play at their own
 quality.
 
+### Auto on the Apple TV
+
+From Apple TV build 234 the list starts with **Auto**, and Auto is what a
+TV uses until you pick something else. The setting names the screen it
+found, for example **Auto (this screen: 1080p)**.
+
+- Auto never asks for a picture larger than the screen. A 4K film on a
+  1080p screen is converted to 1080p by your server. On a 4K screen Auto is
+  the same as Original.
+- When your server holds a film in more than one version, Auto plays the
+  largest one that fits the screen as it is, with no converting.
+- A converted picture is not HDR or Dolby Vision. To always get the file
+  itself, choose **Original**.
+- A quality you already chose stays as it is: Auto only applies where
+  nothing was chosen.
+- The player's **Quality** row shows what Auto picked, for example
+  **Auto · 1080p**.
+
 ## Up next: the next episode at the credits
 
 When an episode's end credits start, a card appears in the corner: **Up

@@ -20,7 +20,10 @@ other devices.
   episodes watched. Mark unwatched there also takes it off **Continue
   Watching**.
 
-(The TV apps capitalise it: **Mark Watched**, **Mark Unwatched**.)
+(The TV apps capitalise it: **Mark Watched**, **Mark Unwatched**. On a
+show's page the Apple TV, from build 232, names what each button marks:
+**Mark Show Watched** beside Play All and **Mark Season Watched** beside
+Play Season.)
 
 A film or an episode counts as watched once it has been played to the end
 (or nearly: 95%), or marked. A season or a show counts as watched only when
