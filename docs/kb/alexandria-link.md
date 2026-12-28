@@ -123,6 +123,45 @@ that isn't your Plex server.
 If they still can't reach Plex away from home, check that **Remote Access**
 in Plex's settings says your server is reachable from outside.
 
+## When a server stops taking the sign-in
+
+A server can start refusing a device's sign-in: a password changed, or the
+server was updated (Audiobookshelf 3.0 ended every older sign-in). A linked
+device then repairs it by itself. (Apple TV build 235 and phone, tablet and
+computer build 1310, and later; the Samsung, LG and Fire TV apps get it
+with their next update.)
+
+- The device asks your Alexandria server for the login saved there for
+  that person and signs in again. The server keeps its place on the device,
+  with downloads, progress and choices as they were.
+- This covers **Audiobookshelf**, **Jellyfin** and **Navidrome**. It also
+  covers a server the person added on the device themselves, when the
+  saved login is the **same user** on that server. A different user's login
+  is never swapped in.
+- Linking again with a new code, **Relink** and **Get My Servers** check
+  every server already on the device and repair the refused ones. The
+  summary names what was signed in again.
+- Linking a device as a **different person** replaces the servers the
+  earlier link signed in to with the new person's. Nothing changes while
+  something is playing; it happens when playback stops.
+
+When it cannot repair a sign-in, the device says why, on the summary and
+under the server in its server list:
+
+- **No password login is saved for it.** Add the login in **Manage server
+  › People › the person › Services**, or sign in on the device.
+- **The server refused the saved login.** The password saved on your
+  Alexandria server is out of date. Update it in **Manage server › People ›
+  the person › Services**.
+- **A different user is saved for it.** Remove that server on the device,
+  then fetch the servers again (TVs: **Get My Servers**; phone, tablet or
+  computer: **Sign in again** on the service under your Alexandria
+  account).
+- **The device got no login for it.** Link the device again with a new
+  code.
+- **Your Alexandria server could not be reached.** The device tries again
+  later.
+
 ## Devices linked before Alexandria Link
 
 A device linked with a code before this update has stats and Party Play,
