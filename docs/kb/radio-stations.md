@@ -2,8 +2,51 @@
 
 A station plays music from your own servers without end: an artist and the
 artists like them, a genre, a decade, or a theme your AI named. Stations sit
-under **Stations for you** on each music server's home, and on each music
-page in the car.
+in two rows, **Stations for you** and **From your library**, on each music
+server's home, and on each music page in the car.
+
+## The two station rows
+
+Phone, tablet and computer build 1313 and later; Apple TV build 238; Samsung
+TV and Fire TV.
+
+**Stations for you** comes from what you play:
+
+- **Your Mix**: your most-played artists of late and the artists like them.
+- Six artist stations: your three most-played artists of late, and three
+  more that change each day, drawn from your next fifteen.
+- Up to two **Most played** artist stations (your all-time favorites), when
+  the server reports how often you played each artist.
+- Up to three genre stations.
+- **Rediscover**: records you have played, but not in the last 90 days.
+- On the phone, tablet and computer, the stations your AI named come last.
+
+**From your library** comes from what the library holds:
+
+- **Library Radio**: everything.
+- **Deep Cuts**: records you have never played. Shown only when the server
+  reports play counts.
+- **New Arrivals**: records added in the last 90 days.
+- A station for each decade that has at least eight records, six at most.
+- Up to two more genre stations.
+- On Plex, two **style** stations and one **mood** station that change each
+  day ("Arena Rock Radio", "Mellow Radio"). A style or mood is offered when
+  at least eight records by three or more artists carry it, and no more
+  than three in ten of the library's records do. The app learns which ones
+  qualify a few at a time, so they can take a few visits to appear.
+
+A station appears only when the library has enough music for it, so a small
+library shows fewer.
+
+**The stations change each day.** To get a new set at once:
+
+- Apple TV, Samsung TV, Fire TV: on the Music page go up to the row with
+  Recommended, Library and Playlists, move right to **Refresh** and select
+  it.
+- Phone, tablet, computer: pull down on the music home.
+
+Your Mix, your three most-played artists, Library Radio and the decades
+stay where they are; the others change.
 
 ## What an artist station plays
 
