@@ -150,6 +150,18 @@ playlist.
 For an audiobook, the screensaver shows the book's title, then its author and
 chapter.
 
+## Menu in the player
+
+Pressing **Menu** in the music player closes the player and the music
+carries on. From build 240 the highlight goes back to what you pressed to
+start the music: the station card, **Play All**, the song in the album,
+or the card on Home. Press **Menu** again to go back one more step, for
+example from the album to the album's card.
+
+Before build 240 the highlight jumped to the side menu, sometimes to the
+profile row at the top; pressing Right brought you back to the page.
+The Samsung TV app follows the same rule.
+
 ## Music stopped at the end of a song
 
 Some music files never tell the player that they have ended. This was seen
