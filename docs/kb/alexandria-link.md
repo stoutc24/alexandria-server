@@ -202,7 +202,7 @@ notices the mix-up:
 
 Other servers (Kavita, Komga, Storyteller, Grimmory, Calibre) can't be
 recognised this way. Add those from the server list: first run, or
-**Settings › Servers**.
+**Manage Connections** in Settings.
 
 ## Keeping it safe
 
