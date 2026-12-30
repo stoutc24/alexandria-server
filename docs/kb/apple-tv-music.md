@@ -149,3 +149,18 @@ playlist.
 
 For an audiobook, the screensaver shows the book's title, then its author and
 chapter.
+
+## Music stopped at the end of a song
+
+Some music files never tell the player that they have ended. This was seen
+with FLAC files that carry ID3 tags before and after the audio, which FLAC
+files are not meant to have. The song played to its last second and the
+queue then sat there, still showing as playing.
+
+From Apple TV build 239 (and the Samsung TV and Fire TV apps), a song that
+stands still at its end for about three seconds is treated as ended and the
+next song starts. A song you paused stays paused.
+
+If you run an older build, press Next to carry on. Removing the ID3 tags
+from the files with a tag editor also cures those files.
+
