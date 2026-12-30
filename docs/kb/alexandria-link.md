@@ -182,6 +182,28 @@ A new code appears. Approve it as the same person.
   device loses the link and every server login the link gave it, and keeps
   what the person added themselves.
 
+## If you typed a media server's address
+
+**Sign in with Alexandria** and **Companion Server** want the address of
+your Alexandria server, not of Audiobookshelf, Plex, Jellyfin or Navidrome.
+From build 1314 of the phone, Mac, Windows and Android apps, the app
+notices the mix-up:
+
+- It says which server answered, for example "Audiobookshelf answered at
+  this address. It is not an Alexandria server."
+- A **Sign in to Audiobookshelf** button opens that server's own sign-in
+  with the address already filled in. From the sign-in page the username
+  and password you typed come along too, so one more press signs you in.
+  Plex opens its own sign-in without them, because Plex signs in through
+  plex.tv.
+- To find out what it is, the app only asks the address a question any
+  browser could ask. Your username and password are not sent until you
+  press the server's own sign-in button.
+
+Other servers (Kavita, Komga, Storyteller, Grimmory, Calibre) can't be
+recognised this way. Add those from the server list: first run, or
+**Settings › Servers**.
+
 ## Keeping it safe
 
 - The device makes its own key and sends it with the code request. The
